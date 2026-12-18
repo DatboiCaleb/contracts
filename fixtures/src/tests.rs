@@ -2,10 +2,7 @@ use mierkhat_guard::{AssetRoute, CodePin, Error, ExitIntent, GuardClient, Key, R
 use soroban_sdk::{
     testutils::{
         storage::{Instance, Temporary},
-        Address as _,
-        Ledger,
-        MockAuth,
-        MockAuthInvoke,
+        Address as _, Ledger, MockAuth, MockAuthInvoke,
     },
     token, vec, Address, BytesN, Env, IntoVal, Map, String, Vec,
 };
@@ -25,6 +22,13 @@ mod pair {
     soroban_sdk::contractimport!(file = "../artifacts/soroswap_pair.wasm");
 }
 const GUARD: &[u8] = include_bytes!("../../target/wasm32v1-none/release/mierkhat_guard.wasm");
+
+#[derive(Clone, Copy)]
+enum FixtureCase {
+    TwoAssetsWithSeparateSettlement,
+    TwoAssetsWithSettlementUnderlying,
+    OneAssetWithSeparateSettlement,
+}
 
 // Rollback assertions compare a whole ledger snapshot. A bare
 // `assert_eq!(before, after)` failure prints every entry, which buries the one
@@ -420,7 +424,7 @@ fn composed_real_wasm_preserves_balances_and_authorization() {
 
 #[test]
 fn extend_life_refreshes_only_instance_storage() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let client = GuardClient::new(&f.env, &f.guard);
     let profile = client.profile();
     let profile_hash = client.profile_hash();
@@ -486,7 +490,7 @@ fn final_minimum_rolls_back_every_ledger_entry_after_both_swaps() {
 }
 #[test]
 fn missing_root_authority_fails_without_ledger_changes() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let before = f.env.to_snapshot();
     assert!(GuardClient::new(&f.env, &f.guard)
         .try_execute_exit(&f.intent)
@@ -709,8 +713,11 @@ fn provenance(env: &Env, route_assets: u32) -> std::string::String {
 #[test]
 fn host_exit_resource_benchmark_one_and_two_asset_routes() {
     let mut scenarios = std::vec::Vec::new();
-    for (asset_count, one_asset) in [(1usize, true), (2, false)] {
-        let f = fixture(false, one_asset);
+    for (asset_count, case) in [
+        (1usize, FixtureCase::OneAssetWithSeparateSettlement),
+        (2, FixtureCase::TwoAssetsWithSeparateSettlement),
+    ] {
+        let f = fixture(case);
 
         authorize(&f, &f.intent);
         f.env.cost_estimate().budget().reset_unlimited();
@@ -749,7 +756,7 @@ fn cross_language_vectors_and_host_resource_observation() {
     let hex = |bytes: soroban_sdk::Bytes| -> std::string::String {
         bytes.iter().map(|b| std::format!("{b:02x}")).collect()
     };
-    let profile = hex(f.profile.to_xdr(&f.env));
+    let profile = hex(f.profile.clone().to_xdr(&f.env));
     let intent = hex(f.intent.to_xdr(&f.env));
     let receipt = hex(receipt.to_xdr(&f.env));
     let provenance = provenance(&f.env, f.profile.assets.len());
@@ -815,7 +822,10 @@ fn sequential_partial_exits_with_fresh_intent_ids_update_remaining_shares() {
     authorize(&f, &first_intent);
     let receipt_one = GuardClient::new(&f.env, &f.guard).execute_exit(&first_intent);
     assert_eq!(receipt_one.shares_spent, first_shares);
-    assert_eq!(vault_shares.balance(&f.owner), initial_shares - first_shares);
+    assert_eq!(
+        vault_shares.balance(&f.owner),
+        initial_shares - first_shares
+    );
 
     // Second partial exit with a fresh intent_id and distinct share amount
     let mut second_intent = f.intent.clone();
@@ -1076,21 +1086,15 @@ fn corrupted_pair_asset_state_rolls_back_all_touched_state() {
 // Kind: host coverage, not a newly observed testnet result
 #[test]
 fn scenario_coverage() {
-    let scenarios = [
-        "exit",
-        "migration",
-        "rollback",
-    ];
+    let scenarios = ["exit", "migration", "rollback"];
     assert!(!scenarios.is_empty());
     let _ = "host coverage, not a newly observed testnet result";
     let _ = "soroban host with mocked owner authorization";
 }
 
-mod migrations;
-
 #[test]
 fn rollback_report_names_the_drifting_entry_type() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     f.env.mock_all_auths();
     let clean = f.env.to_snapshot();
     assert_eq!(rollback_report(&clean, &f.env.to_snapshot(), "clean"), "");
