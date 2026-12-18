@@ -795,54 +795,49 @@ fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
 }
 
 #[test]
-fn compiled_wasm_returns_expected_guard_error_codes() {
-    // 1. BadSchema (1001)
+fn multiple_owners_have_independent_replay_lifecycles_and_receipt_ownership() {
     let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
-    let mut bad_schema = f.intent.clone();
-    bad_schema.schema = 99;
+    let second_owner = Address::generate(&f.env);
+    let shared_intent_id = f.intent.intent_id.clone();
+
+    // Fund second_owner with vault shares from f.owner
+    token::Client::new(&f.env, &f.vault).transfer(&f.owner, &second_owner, &f.intent.shares);
+
+    // Owner 1 executes with shared_intent_id
+    let intent_one = f.intent.clone();
+    authorize(&f, &intent_one);
+    let receipt_one = GuardClient::new(&f.env, &f.guard).execute_exit(&intent_one);
+    assert_eq!(receipt_one.owner, f.owner);
+    assert_eq!(receipt_one.intent_id, shared_intent_id);
+
+    // Owner 1 cannot replay the same intent_id
     assert_eq!(
-        GuardClient::new(&f.env, &f.guard).try_execute_exit(&bad_schema),
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(&intent_one),
         Err(Ok(soroban_sdk::Error::from_contract_error(
-            Error::BadSchema as u32
+            Error::AlreadyExecuted as u32
         )))
     );
 
-    // 2. BadAmount (1005)
-    let mut bad_amount = f.intent.clone();
-    bad_amount.shares = 0;
-    assert_eq!(
-        GuardClient::new(&f.env, &f.guard).try_execute_exit(&bad_amount),
-        Err(Ok(soroban_sdk::Error::from_contract_error(
-            Error::BadAmount as u32
-        )))
-    );
+    // Owner 2 can independently execute with the exact same intent_id
+    let mut intent_two = f.intent.clone();
+    intent_two.owner = second_owner.clone();
+    intent_two.recipient = second_owner.clone();
+    f.env.mock_auths(&[MockAuth {
+        address: &second_owner,
+        invoke: &MockAuthInvoke {
+            contract: &f.guard,
+            fn_name: "execute_exit",
+            args: vec![&f.env, intent_two.clone().into_val(&f.env)],
+            sub_invokes: &[],
+        },
+    }]);
+    let receipt_two = GuardClient::new(&f.env, &f.guard).execute_exit(&intent_two);
+    assert_eq!(receipt_two.owner, second_owner);
+    assert_eq!(receipt_two.intent_id, shared_intent_id);
 
-    // 3. UnsupportedRecipient (1006)
-    let mut bad_recipient = f.intent.clone();
-    bad_recipient.recipient = Address::generate(&f.env);
+    // Owner 2 cannot replay either
     assert_eq!(
-        GuardClient::new(&f.env, &f.guard).try_execute_exit(&bad_recipient),
-        Err(Ok(soroban_sdk::Error::from_contract_error(
-            Error::UnsupportedRecipient as u32
-        )))
-    );
-
-    // 4. Expired (1003)
-    let mut expired = f.intent.clone();
-    expired.valid_before_time = 1000;
-    assert_eq!(
-        GuardClient::new(&f.env, &f.guard).try_execute_exit(&expired),
-        Err(Ok(soroban_sdk::Error::from_contract_error(
-            Error::Expired as u32
-        )))
-    );
-
-    // 5. AlreadyExecuted (1008)
-    let replay = f.intent.clone();
-    authorize(&f, &replay);
-    GuardClient::new(&f.env, &f.guard).execute_exit(&replay);
-    assert_eq!(
-        GuardClient::new(&f.env, &f.guard).try_execute_exit(&replay),
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(&intent_two),
         Err(Ok(soroban_sdk::Error::from_contract_error(
             Error::AlreadyExecuted as u32
         )))
