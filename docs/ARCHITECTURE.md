@@ -198,6 +198,6 @@ A failing condition reverses all contract state, including earlier swaps. Fees a
 
 ## ABI and restoration
 
-`guard/src/types.rs` is authoritative. `AssetRoute.pair` is a bounded zero-or-one vector; the SDK's JSON transport uses a nullable pin. This avoids SDK 29 optional-UDT conversion issues. Generate client types from the CLI-built WASM, rather than editing generated types.
+`guard/src/types.rs` is authoritative. `AssetRoute.pair` is a bounded zero-or-one vector; the SDK's JSON transport uses a nullable pin. This avoids SDK 29 optional-UDT conversion issues. [ABI_PROFILE.md](ABI_PROFILE.md) records the zero-length direct-settlement vector and checks it against the compiled guard. Generate client types from the CLI-built WASM, rather than editing generated types.
 
 Archived dependencies can require a separate reviewed RestoreFootprint transaction before fresh preparation. A restore is never silently appended to an exit. Protocol-native auto-restoration can also occur. Executable checks, resource bounds and measured headroom still apply. [Release status](RELEASE_STATUS.md) distinguishes live-entry observations from pending expired-state/cold-restoration checks.
