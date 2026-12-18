@@ -1,5 +1,6 @@
 # Reviewed historical false positives: public contract addresses, auth digests and ledger-key XDR.
 # Exact commit/file/rule/line fingerprints only; new findings remain blocked.
+c8c5c7ef183b4dbfc731a956f25d27ae6c7a8e56:docs/POSITION_ROUTES.md:generic-api-key:23
 ee12effd3becb4d6da0e1a351e26cf8f6b66b9aa:evidence/testnet-fixture.json:generic-api-key:217
 f0f0c9a9379db4b3827302b5c909759c9c19cfb1:evidence/restoration-readiness.json:generic-api-key:10
 f0f0c9a9379db4b3827302b5c909759c9c19cfb1:evidence/restoration-readiness.json:generic-api-key:16
