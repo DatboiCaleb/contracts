@@ -264,6 +264,80 @@ events it emitted. It does not restore:
 
 A failing condition reverses all contract state, including earlier swaps. Fees and source sequence are outside that guarantee. The replay marker stays live beyond intent validity, so another envelope with the same intent cannot commit a second exit. Host tests compare touched ledger state for rollback; actual testnet evidence records independent success, minimum failure and replay rejection.
 
+## Signed deadlines: the last valid ledger and time
+
+An `ExitIntent` signs two exclusive bounds, `valid_before_ledger` and
+`valid_before_time`. Gate 5 accepts the call only while both hold:
+
+```text
+env.ledger().sequence()  < valid_before_ledger
+env.ledger().timestamp() < valid_before_time
+```
+
+`timestamp()` is the ledger close time agreed by validators, in Unix seconds.
+It is the "wall clock" the contract sees. The submitter's clock and the moment
+the envelope was signed play no part. Equality is already expired, so the last
+valid value on each axis is one below the signed bound.
+
+### Worked example from the host fixture
+
+The fixture in `fixtures/src/tests.rs` starts at ledger 100 and time 1000 and
+signs `valid_before_ledger = 124` and `valid_before_time = 1_120`.
+`signed_deadlines_final_valid_and_first_excluded_boundary_per_axis` moves one
+axis at a time and leaves the other well inside its window, so each row is
+decided by a single bound:
+
+| Ledger | Time | Bound that decides | Result | What the test asserts |
+| --- | --- | --- | --- | --- |
+| 123 | 1000 | ledger: last valid, `123 < 124` | commits | receipt `ledger = 123`, `timestamp = 1000`; owner pays exactly `shares`; marker TTL at least `124 - 123 + 1 = 2` |
+| 124 | 1000 | ledger: first excluded, `124 = 124` | `Expired` (1003) | ledger snapshot unchanged, no replay marker, owner shares unchanged |
+| 100 | 1119 | time: last valid, `1119 < 1120` | commits | receipt `ledger = 100`, `timestamp = 1119`; owner pays exactly `shares`; marker TTL at least `124 - 100 + 1 = 25` |
+| 100 | 1120 | time: first excluded, `1120 = 1120` | `Expired` (1003) | ledger snapshot unchanged, no replay marker, owner shares unchanged |
+
+The time rows show that an exit can expire on time alone while its ledger bound
+is still far away, and the ledger rows show the reverse. Neither bound stands
+in for the other, because the time between ledger closes is not fixed.
+
+Two existing host cases cover the same rule from other directions.
+`exclusive_deadlines_and_expired_marker_cannot_revive_an_intent` signs `101` and
+`1001`, commits at ledger 100 and time 1000, deletes the replay marker, then
+moves to ledger 101. The retry fails with `Expired`, not `AlreadyExecuted`,
+because gate 5 runs before the marker check at gate 10. Its second half signs
+`valid_before_time = 1000` and submits at time 1000, which fails at once.
+`replay_deadlines_vectors_and_donations` repeats that time-equality rejection
+after a committed exit. The migration contract applies the same gate.
+`migration_deadlines_are_exclusive_and_rejection_preserves_full_state` and
+`migration_succeeds_at_the_last_valid_time_and_ledger` in
+`fixtures/src/tests/migrations.rs` cover it for one and two destination assets.
+
+On success the replay marker's TTL is extended to `valid_before_ledger - ledger + 1`
+ledgers, so it is still live at the first excluded ledger. The extension never
+shortens an entry, so when the host's minimum temporary TTL is longer, the
+marker lives longer (the fixture's ledger-123 row reads 15). Up to then a second
+envelope fails with `AlreadyExecuted`, and from then on with `Expired`.
+
+### Contract effects versus fees and sequence
+
+The host tests prove the contract effects only. An expired call changes no
+contract storage, moves no shares or tokens and writes no replay marker. Gate 5
+runs before the marker write and before any external call. The host does not
+model fees or source accounts, so the network effects below are protocol
+behavior, not something these tests or the recorded testnet evidence observe:
+
+- **Contract `Expired` (1003).** The transaction reaches a ledger and fails
+  while it is applied. As in [What rollback does not cover](#what-rollback-does-not-cover),
+  the network fee is charged and the source account sequence number is consumed.
+- **Envelope time bounds.** These are separate from the signed intent. If a
+  wallet also sets transaction `timeBounds` or `ledgerBounds` and those have
+  passed, validators drop the envelope before it reaches a ledger. No fee is
+  charged and the sequence number is not used, so the same sequence can carry
+  the retry.
+- **Retry.** Ledger time and sequence only move forward, so an expired intent
+  cannot become valid again. A retry is a new intent with a new `intent_id` and
+  fresh bounds, simulated and signed again. It must still fit the profile
+  maxima (gate 6: at most `max_seconds` and `max_ledgers` ahead, 300 and 64 in
+  the fixture).
+
 ## ABI and restoration
 
 `guard/src/types.rs` is authoritative. `AssetRoute.pair` is a bounded zero-or-one vector; the SDK's JSON transport uses a nullable pin. This avoids SDK 29 optional-UDT conversion issues. Generate client types from the CLI-built WASM, rather than editing generated types.
