@@ -1053,6 +1053,83 @@ fn signed_deadlines_final_valid_and_first_excluded_boundary_per_axis() {
     }
 }
 
+/// Issue #25. Two independent intents, each signed with exactly one stale
+/// deadline, submitted at the fixture's current ledger and time. Both stop at
+/// the deadline gate before the replay marker or any transfer, so the full
+/// ledger snapshot and every tracked balance are unchanged.
+///
+/// Host coverage only: the compiled guard and upstream WASM in a controlled
+/// Soroban host, not a newly observed testnet result.
+#[test]
+fn exit_rejects_before_value_moves_when_only_one_deadline_is_stale() {
+    const CURRENT_LEDGER: u32 = 100;
+    const CURRENT_TIME: u64 = 1_000;
+    const LIVE_LEDGER_BOUND: u32 = 124;
+    const LIVE_TIME_BOUND: u64 = 1_120;
+    struct StaleCase {
+        name: &'static str,
+        valid_before_ledger: u32,
+        valid_before_time: u64,
+    }
+    let cases = [
+        StaleCase {
+            name: "current ledger, expired time",
+            valid_before_ledger: LIVE_LEDGER_BOUND,
+            valid_before_time: CURRENT_TIME,
+        },
+        StaleCase {
+            name: "current time, expired ledger",
+            valid_before_ledger: CURRENT_LEDGER,
+            valid_before_time: LIVE_TIME_BOUND,
+        },
+    ];
+    for case in cases {
+        let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+        std::assert_eq!(
+            (f.env.ledger().sequence(), f.env.ledger().timestamp()),
+            (CURRENT_LEDGER, CURRENT_TIME)
+        );
+        let mut i = f.intent.clone();
+        i.valid_before_ledger = case.valid_before_ledger;
+        i.valid_before_time = case.valid_before_time;
+        authorize(&f, &i);
+
+        let mut tokens = f.assets.clone();
+        tokens.push_back(f.settlement.clone());
+        tokens.push_back(f.vault.clone());
+        let holders = [f.owner.clone(), f.guard.clone(), f.vault.clone()];
+        let balances = || {
+            let mut out = std::vec::Vec::new();
+            for token in tokens.iter() {
+                for holder in holders.iter() {
+                    out.push(token::Client::new(&f.env, &token).balance(holder));
+                }
+            }
+            out
+        };
+        let balances_before = balances();
+        let before = f.env.to_snapshot();
+
+        assert_eq!(
+            GuardClient::new(&f.env, &f.guard).try_execute_exit(&i),
+            Err(Ok(soroban_sdk::Error::from_contract_error(
+                Error::Expired as u32
+            ))),
+            "{}",
+            case.name
+        );
+        assert_ledger_restored!(before, f.env.to_snapshot(), "{}", case.name);
+        assert_eq!(balances(), balances_before, "{}", case.name);
+        let marker = Key::Used(f.owner.clone(), i.intent_id.clone());
+        assert!(
+            !f.env
+                .as_contract(&f.guard, || f.env.storage().temporary().has(&marker)),
+            "{}",
+            case.name
+        );
+    }
+}
+
 #[soroban_sdk::contract]
 struct AuthorizationProbe;
 #[soroban_sdk::contractimpl]
