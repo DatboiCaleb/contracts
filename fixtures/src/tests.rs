@@ -28,6 +28,9 @@ enum FixtureCase {
     TwoAssetsWithSeparateSettlement,
     TwoAssetsWithSettlementUnderlying,
     OneAssetWithSeparateSettlement,
+    // Same two assets, unequal deposits, signed in creation order or reversed.
+    TwoAssetsUnequalInCreationOrder,
+    TwoAssetsUnequalInReverseOrder,
 }
 
 // Rollback assertions compare a whole ledger snapshot. A bare
@@ -173,10 +176,14 @@ fn pin(env: &Env, address: &Address, wasm: &[u8]) -> CodePin {
     }
 }
 fn fixture(case: FixtureCase) -> Fixture {
-    let (settlement_underlying, one_asset) = match case {
-        FixtureCase::TwoAssetsWithSeparateSettlement => (false, false),
-        FixtureCase::TwoAssetsWithSettlementUnderlying => (true, false),
-        FixtureCase::OneAssetWithSeparateSettlement => (false, true),
+    // `unequal`: None keeps equal deposits; Some(reversed) deposits 1:3 and
+    // signs the assets in creation order, or reversed when true.
+    let (settlement_underlying, one_asset, unequal) = match case {
+        FixtureCase::TwoAssetsWithSeparateSettlement => (false, false, None),
+        FixtureCase::TwoAssetsWithSettlementUnderlying => (true, false, None),
+        FixtureCase::OneAssetWithSeparateSettlement => (false, true, None),
+        FixtureCase::TwoAssetsUnequalInCreationOrder => (false, false, Some(false)),
+        FixtureCase::TwoAssetsUnequalInReverseOrder => (false, false, Some(true)),
     };
     let env = Env::new_with_config(soroban_sdk::testutils::EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -210,6 +217,8 @@ fn fixture(case: FixtureCase) -> Fixture {
     r.initialize(&factory_address);
     let assets = if one_asset {
         vec![&env, a.clone()]
+    } else if unequal == Some(true) {
+        vec![&env, b.clone(), a.clone()]
     } else {
         vec![&env, a.clone(), b.clone()]
     };
@@ -289,6 +298,17 @@ fn fixture(case: FixtureCase) -> Fixture {
     let v = vault::Client::new(&env, &vault_address);
     let amounts = if one_asset {
         vec![&env, 10_000_000_000i128]
+    } else if unequal.is_some() {
+        // Indexed by the signed order: `a` always gets 10, `b` always 30.
+        let mut amounts = Vec::new(&env);
+        for asset in assets.iter() {
+            amounts.push_back(if asset == a {
+                10_000_000_000i128
+            } else {
+                30_000_000_000i128
+            });
+        }
+        amounts
     } else {
         vec![&env, 10_000_000_000i128, 10_000_000_000i128]
     };
@@ -420,6 +440,117 @@ fn composed_real_wasm_preserves_balances_and_authorization() {
             assert!(f.env.storage().temporary().get_ttl(&key) >= 25);
         });
     }
+}
+
+/// Executes `i` and checks every receipt index against balances measured
+/// outside the guard: the vault's reserve of `profile.assets[n]` and the
+/// reserves of that route's own pinned pair.
+fn exit_matching_measured_deltas(f: &Fixture, i: &ExitIntent) -> mierkhat_guard::ExitReceipt {
+    let settlement = token::Client::new(&f.env, &f.settlement);
+    let mut before = std::vec::Vec::new();
+    for r in f.profile.assets.iter() {
+        let asset = token::Client::new(&f.env, &r.asset);
+        let pair = r.pair.get(0).unwrap().address;
+        before.push((
+            asset.balance(&f.vault),
+            asset.balance(&pair),
+            settlement.balance(&pair),
+        ));
+    }
+    authorize(f, i);
+    let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(i);
+    for (n, r) in f.profile.assets.iter().enumerate() {
+        let asset = token::Client::new(&f.env, &r.asset);
+        let pair = r.pair.get(0).unwrap().address;
+        let withdrawn = receipt.withdrawn.get(n as u32).unwrap();
+        let swapped = receipt.swapped_out.get(n as u32).unwrap();
+        assert_eq!(
+            before[n].0 - asset.balance(&f.vault),
+            withdrawn,
+            "vault reserve of asset {n}"
+        );
+        assert_eq!(
+            asset.balance(&pair) - before[n].1,
+            withdrawn,
+            "pair input of asset {n}"
+        );
+        assert_eq!(
+            before[n].2 - settlement.balance(&pair),
+            swapped,
+            "pair output of asset {n}"
+        );
+    }
+    receipt
+}
+
+/// Issue #38. The same two assets, deposited 1:3 so that every index swap is
+/// visible, are signed in creation order by one profile and reversed by
+/// another. Each profile has its own vault and guard, validated by its own
+/// constructor. Receipt vectors and signed per-asset minimums must follow that
+/// profile's `assets` order; one of the two orders disagrees with address
+/// order, so neither can be following address order.
+///
+/// Host check only: it runs the locally built guard against the pinned
+/// upstream WASM. The deployed testnet guard in `evidence/testnet-fixture.json`
+/// was observed with a single profile and asset order, so this is not evidence
+/// about that executable.
+#[test]
+fn receipt_and_bound_vectors_follow_each_signed_profile_order() {
+    let mut address_ordered = std::vec::Vec::new();
+    for case in [
+        FixtureCase::TwoAssetsUnequalInCreationOrder,
+        FixtureCase::TwoAssetsUnequalInReverseOrder,
+    ] {
+        // Learn this profile's amounts with the fixture's loose bounds.
+        let probe = fixture(case);
+        let learned = exit_matching_measured_deltas(&probe, &probe.intent);
+        // Plain integers: host vectors cannot cross into the second fixture's Env.
+        let w = [0, 1].map(|n| learned.withdrawn.get(n).unwrap());
+        let s = [0, 1].map(|n| learned.swapped_out.get(n).unwrap());
+        let reversed = matches!(case, FixtureCase::TwoAssetsUnequalInReverseOrder);
+        // `a` (deposited 10) is index 0 in creation order and index 1 reversed.
+        let (small, large) = if reversed { (1, 0) } else { (0, 1) };
+        assert!(w[large] > w[small]);
+        assert!(s[large] > s[small]);
+
+        let f = fixture(case);
+        let vault_assets = vault::Client::new(&f.env, &f.vault).get_assets();
+        for (n, r) in f.profile.assets.iter().enumerate() {
+            assert!(r.asset == f.assets.get(n as u32).unwrap());
+            assert!(vault_assets.get(n as u32).unwrap().address == r.asset);
+        }
+        address_ordered.push(f.assets.get(0).unwrap() < f.assets.get(1).unwrap());
+        let own = |v: [i128; 2]| vec![&f.env, v[0], v[1]];
+        let swap = |v: [i128; 2]| vec![&f.env, v[1], v[0]];
+
+        // Tight minimums indexed in the other order reject without state change.
+        for (field, wrong) in [("min_withdraw", true), ("min_swap", false)] {
+            let mut i = f.intent.clone();
+            if wrong {
+                i.min_withdraw = swap(w);
+            } else {
+                i.min_swap = swap(s);
+            }
+            authorize(&f, &i);
+            let before = f.env.to_snapshot();
+            assert!(GuardClient::new(&f.env, &f.guard)
+                .try_execute_exit(&i)
+                .is_err());
+            assert_ledger_restored!(before, f.env.to_snapshot(), "{field} in the other order");
+        }
+
+        // Exact minimums in this profile's own order commit, and the receipt
+        // reports them at the same indexes.
+        let mut i = f.intent.clone();
+        i.min_withdraw = own(w);
+        i.min_swap = own(s);
+        i.min_receive = s[0] + s[1];
+        let receipt = exit_matching_measured_deltas(&f, &i);
+        assert!(receipt.withdrawn == i.min_withdraw);
+        assert!(receipt.swapped_out == i.min_swap);
+        assert_eq!(receipt.received, i.min_receive);
+    }
+    assert!(address_ordered[0] != address_ordered[1]);
 }
 
 #[test]
