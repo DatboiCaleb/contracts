@@ -1,4 +1,4 @@
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 mod types;
 use soroban_sdk::{
@@ -254,6 +254,25 @@ fn authorize_transfer(env: &Env, asset: &Address, to: &Address, amount: i128) {
         }),
     ]);
 }
+// Exact ceiling of another reserve's proportional deposit.
+// The pinned strategy-free vault rounds non-enforced asset deposits upward.
+#[inline(always)]
+fn proportional_deposit(
+    env: &Env,
+    asset_reserve: i128,
+    target: i128,
+    anchor_reserve: i128,
+) -> i128 {
+    let product = asset_reserve
+        .checked_mul(target)
+        .unwrap_or_else(|| panic_with_error!(env, Error::Arithmetic));
+    let floor = product.checked_div(anchor_reserve).unwrap();
+    add(
+        env,
+        floor,
+        if product % anchor_reserve == 0 { 0 } else { 1 },
+    )
+}
 // Exact arithmetic of the pinned strategy-free vault's proportional deposit.
 // Read immediately before deposit; no authorization is granted for a larger transfer.
 fn deposit_amounts(
@@ -296,13 +315,7 @@ fn deposit_amounts(
             let value = if i == j {
                 target
             } else {
-                let product = reserves
-                    .get(j)
-                    .unwrap()
-                    .checked_mul(target)
-                    .unwrap_or_else(|| panic_with_error!(env, Error::Arithmetic));
-                let floor = product.checked_div(reserve).unwrap();
-                add(env, floor, if product % reserve == 0 { 0 } else { 1 })
+                proportional_deposit(env, reserves.get(j).unwrap(), target, reserve)
             };
             valid = valid && value >= minimums.get(j).unwrap() && value <= desired.get(j).unwrap();
             candidate.push_back(value);
@@ -730,5 +743,26 @@ impl Migration {
         env.events()
             .publish((Symbol::new(&env, "migrate_v1"),), &receipt);
         receipt
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proportional_deposit;
+
+    #[test]
+    fn deposit_ratio_handles_equality_and_adjacent_raw_units() {
+        let env = soroban_sdk::Env::default();
+        // Anchor reserve 7 with anchor desired 1; other reserve 21 divides exactly.
+        assert_eq!(proportional_deposit(&env, 21, 1, 7), 3);
+        // One raw reserve unit below equality rounds up to the same 3 instead of floor 2.
+        assert_eq!(proportional_deposit(&env, 20, 1, 7), 3);
+        assert_eq!(20 / 7, 2);
+        // One raw reserve unit above equality rounds up from floor 3 to 4.
+        assert_eq!(proportional_deposit(&env, 22, 1, 7), 4);
+        assert_eq!(22 / 7, 3);
+        // A non-unit target uses the same exact ceiling ratio.
+        assert_eq!(proportional_deposit(&env, 10, 3, 7), 5);
+        assert_eq!(proportional_deposit(&env, 10, 0, 7), 0);
     }
 }
