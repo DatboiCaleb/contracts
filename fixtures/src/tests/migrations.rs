@@ -803,3 +803,54 @@ fn second_destination_asset_limits_deposit_and_refunds_the_rest() {
         shares_before + receipt.destination_shares
     );
 }
+
+
+#[test]
+fn migration_fixture_keeps_source_shares_destination_shares_and_assets_in_separate_units() {
+    // A fresh fixture keeps each raw integer tied to the token that defines it.
+    let (f, destination, guard, draft) = setup(true);
+    let e = &f.env;
+    let source_shares_before = token::Client::new(e, &f.vault).balance(&f.owner);
+    let destination_shares_before = token::Client::new(e, &destination).balance(&f.owner);
+    let profile = MigrationClient::new(e, &guard).profile();
+    let destination_assets: std::vec::Vec<Address> = profile
+        .destination_assets
+        .iter()
+        .map(|route| route.asset)
+        .collect();
+    let destination_asset_balances_before: std::vec::Vec<i128> = destination_assets
+        .iter()
+        .map(|asset| token::Client::new(e, asset).balance(&destination))
+        .collect();
+
+    auth(&f, &guard, &draft);
+    let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+
+    assert_eq!(receipt.shares_spent, draft.exit.shares);
+    assert_eq!(
+        token::Client::new(e, &f.vault).balance(&f.owner),
+        source_shares_before - receipt.shares_spent
+    );
+    assert_eq!(
+        token::Client::new(e, &destination).balance(&f.owner),
+        destination_shares_before + receipt.destination_shares
+    );
+    assert!(receipt.destination_shares > 0);
+
+    assert_eq!(receipt.deposited.len(), destination_assets.len() as u32);
+    for (index, asset) in destination_assets.iter().enumerate() {
+        let deposited = receipt.deposited.get(index as u32).unwrap();
+        assert!(deposited >= draft.min_deposit.get(index as u32).unwrap());
+        assert_eq!(
+            token::Client::new(e, asset).balance(&destination),
+            destination_asset_balances_before[index] + deposited
+        );
+    }
+
+    assert_eq!(receipt.refund_assets.len(), receipt.refunds.len());
+    for index in 0..receipt.refunds.len() {
+        // Each refund remains paired with its own asset address and raw amount.
+        let _refund_asset = receipt.refund_assets.get(index).unwrap();
+        assert!(receipt.refunds.get(index).unwrap() >= 0);
+    }
+}
