@@ -2,6 +2,8 @@
 
 `mierkhat-fixtures` exercises `mierkhat-guard` and `mierkhat-migration` against compiled Soroban WASM executables for DeFindex and Soroswap using `soroban-sdk` `testutils`.
 
+The exit fixtures run entirely in the Soroban host. They verify controlled ledger changes and receipt fields; they are host coverage, not a new testnet observation. If an assertion fails, its message includes 16-hex-character prefixes of the SHA-256 hashes for the guard and each loaded upstream executable.
+
 ## Prerequisite artifact arrangement (fresh checkout)
 
 `artifacts/` and `target/` are gitignored, so a fresh checkout does **not** contain the compiled WASM binaries embedded at compile time by [src/tests.rs](src/tests.rs) and [src/tests/migrations.rs](src/tests/migrations.rs):
@@ -29,5 +31,7 @@ Run only the fixture crate after building both upstream and guard/migration arti
 cargo test -p mierkhat-fixtures --locked
 ```
 
-- **Normal path (artifacts present)**: Runs 19 integration tests (13 withdrawal cases in `src/tests.rs` + 6 migration cases in `src/tests/migrations.rs`) and prints `test result: ok. 19 passed; 0 failed`.
+- **Normal path (artifacts present)**: Runs 19 integration tests (14 withdrawal cases in `src/tests.rs` + 5 migration cases in `src/tests/migrations.rs`) and prints `test result: ok. 19 passed; 0 failed`.
 - **Missing-artifact error path (fresh checkout without `artifacts/*.wasm`)**: Running `cargo test -p mierkhat-fixtures --locked` before `./scripts/build-upstream.py` and `./scripts/build-guard.sh` fails at compile time inside `soroban_sdk::contractimport!` / `include_bytes!` because `artifacts/defindex_vault.wasm` does not exist.
+
+The `extend_life_refreshes_only_instance_storage` case checks repeated lifecycle calls against the embedded guard WASM in the Soroban host: it verifies instance TTL renewal, unchanged profile/hash, and an unchanged unrelated temporary entry. This is host-fixture evidence, not evidence about the currently deployed executable.
