@@ -209,6 +209,63 @@ fn destination_minimum_failure_reverts_every_ledger_entry() {
 }
 
 #[test]
+fn destination_minimum_accepts_exact_floor_and_rejects_one_unit_more() {
+    for multi in [false, true] {
+        // Probe the deterministic fixture once to measure the exact minted destination shares.
+        let (probe, probe_destination, probe_guard, probe_draft) = setup(multi);
+        auth(&probe, &probe_guard, &probe_draft);
+        let probe_receipt =
+            MigrationClient::new(&probe.env, &probe_guard).execute_migration(&probe_draft);
+        let minted = probe_receipt.destination_shares;
+        assert!(
+            minted > 1,
+            "deterministic fixture must mint more than one destination share (source_vault={:?}, destination_vault={:?}, migration_guard={:?}, recipient_owner={:?}, minted={minted})",
+            probe.vault, probe_destination, probe_guard, probe_draft.exit.owner
+        );
+
+        // A fresh copy succeeds when the signed minimum equals the exact minted count.
+        let (exact, destination, guard, mut draft) = setup(multi);
+        draft.min_destination_shares = minted;
+        let destination_before = token::Client::new(&exact.env, &destination).balance(&exact.owner);
+        auth(&exact, &guard, &draft);
+        let receipt = MigrationClient::new(&exact.env, &guard).execute_migration(&draft);
+        let success = std::format!(
+            "source_vault={:?}, destination_vault={:?}, migration_guard={:?}, recipient_owner={:?}, min_destination_shares={}, receipt_destination_shares={}, recipient_destination_shares_before={}",
+            exact.vault, destination, guard, draft.exit.owner, draft.min_destination_shares, receipt.destination_shares, destination_before
+        );
+        assert_eq!(
+            receipt.destination_shares, minted,
+            "exact floor must mint the deterministic destination-share count ({success})"
+        );
+        assert_eq!(
+            token::Client::new(&exact.env, &destination).balance(&exact.owner),
+            destination_before + minted,
+            "recipient destination shares after exact-floor success ({success})"
+        );
+
+        // A second fresh copy fails when the signed minimum is one unit larger.
+        let (strict, destination, guard, mut draft) = setup(multi);
+        draft.min_destination_shares = minted + 1;
+        auth(&strict, &guard, &draft);
+        let before = strict.env.to_snapshot().ledger;
+        let rejected = std::format!(
+            "source_vault={:?}, destination_vault={:?}, migration_guard={:?}, recipient_owner={:?}, minted={}, min_destination_shares={}, error=1012 OutcomeBelowMinimum",
+            strict.vault, destination, guard, draft.exit.owner, minted, draft.min_destination_shares
+        );
+        assert_eq!(
+            MigrationClient::new(&strict.env, &guard).try_execute_migration(&draft),
+            Err(Ok(soroban_sdk::Error::from_contract_error(1012))),
+            "{rejected}"
+        );
+        assert_eq!(
+            before,
+            strict.env.to_snapshot().ledger,
+            "one-unit larger minimum must leave full ledger unchanged ({rejected})"
+        );
+    }
+}
+
+#[test]
 fn migration_deadlines_are_exclusive_and_rejection_preserves_full_state() {
     for multi in [false, true] {
         for expire_time in [false, true] {

@@ -29,5 +29,5 @@ Run only the fixture crate after building both upstream and guard/migration arti
 cargo test -p mierkhat-fixtures --locked
 ```
 
-- **Normal path (artifacts present)**: Runs 18 integration tests (13 withdrawal cases in `src/tests.rs` + 5 migration cases in `src/tests/migrations.rs`) and prints `test result: ok. 18 passed; 0 failed`.
+- **Normal path (artifacts present)**: Runs 19 integration tests (13 withdrawal cases in `src/tests.rs` + 6 migration cases in `src/tests/migrations.rs`) and prints `test result: ok. 19 passed; 0 failed`.
 - **Missing-artifact error path (fresh checkout without `artifacts/*.wasm`)**: Running `cargo test -p mierkhat-fixtures --locked` before `./scripts/build-upstream.py` and `./scripts/build-guard.sh` fails at compile time inside `soroban_sdk::contractimport!` / `include_bytes!` because `artifacts/defindex_vault.wasm` does not exist.
