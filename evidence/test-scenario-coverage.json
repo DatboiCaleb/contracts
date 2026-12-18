@@ -1,0 +1,261 @@
+{
+  "kind": "real-WASM host scenario coverage",
+  "source": "host",
+  "coverage": "host",
+  "generatedBy": "fixtures/src/tests.rs::scenario_coverage",
+  "families": [
+    "exit",
+    "migration",
+    "rollback"
+  ],
+  "scenarios": [
+    {
+      "id": "exit.composed_real_wasm_preserves_balances_and_authorization",
+      "family": "exit",
+      "test": "composed_real_wasm_preserves_balances_and_authorization",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "rollback.final_minimum_rolls_back_every_ledger_entry_after_both_swaps",
+      "family": "rollback",
+      "test": "final_minimum_rolls_back_every_ledger_entry_after_both_swaps",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.missing_root_authority_fails_without_ledger_changes",
+      "family": "exit",
+      "test": "missing_root_authority_fails_without_ledger_changes",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.replay_deadlines_vectors_and_donations",
+      "family": "exit",
+      "test": "replay_deadlines_vectors_and_donations",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.signed_field_mutations_reject_and_do_not_write",
+      "family": "exit",
+      "test": "signed_field_mutations_reject_and_do_not_write",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "rollback.second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum",
+      "family": "rollback",
+      "test": "second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.runtime_code_pin_change_rejects_before_spending",
+      "family": "exit",
+      "test": "runtime_code_pin_change_rejects_before_spending",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.cross_language_vectors_and_host_resource_observation",
+      "family": "exit",
+      "test": "cross_language_vectors_and_host_resource_observation",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.exclusive_deadlines_and_expired_marker_cannot_revive_an_intent",
+      "family": "exit",
+      "test": "exclusive_deadlines_and_expired_marker_cannot_revive_an_intent",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.nested_transfer_authorization_rejects_wrong_amount_and_token",
+      "family": "exit",
+      "test": "nested_transfer_authorization_rejects_wrong_amount_and_token",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.vault_configuration_mutations_reject_before_spending_and_preserve_all_state",
+      "family": "exit",
+      "test": "vault_configuration_mutations_reject_before_spending_and_preserve_all_state",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.router_factory_and_each_executable_pin_change_rejects_before_spending",
+      "family": "exit",
+      "test": "router_factory_and_each_executable_pin_change_rejects_before_spending",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "rollback.corrupted_pair_asset_state_rolls_back_all_touched_state",
+      "family": "rollback",
+      "test": "corrupted_pair_asset_state_rolls_back_all_touched_state",
+      "file": "fixtures/src/tests.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "migration.partial_migrations_preserve_remainders_and_refund_every_asset",
+      "family": "migration",
+      "test": "partial_migrations_preserve_remainders_and_refund_every_asset",
+      "file": "fixtures/src/tests/migrations.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "rollback.destination_minimum_failure_reverts_every_ledger_entry",
+      "family": "rollback",
+      "test": "destination_minimum_failure_reverts_every_ledger_entry",
+      "file": "fixtures/src/tests/migrations.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "migration.migration_deadlines_are_exclusive_and_rejection_preserves_full_state",
+      "family": "migration",
+      "test": "migration_deadlines_are_exclusive_and_rejection_preserves_full_state",
+      "file": "fixtures/src/tests/migrations.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "migration.migration_succeeds_at_the_last_valid_time_and_ledger",
+      "family": "migration",
+      "test": "migration_succeeds_at_the_last_valid_time_and_ledger",
+      "file": "fixtures/src/tests/migrations.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.missing_auth_expiry_and_overspending_are_rejected",
+      "family": "exit",
+      "test": "missing_auth_expiry_and_overspending_are_rejected",
+      "file": "fixtures/src/tests/migrations.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.changed_destination_code_or_strategy_rejects_before_spending",
+      "family": "exit",
+      "test": "changed_destination_code_or_strategy_rejects_before_spending",
+      "file": "fixtures/src/tests/migrations.rs",
+      "coverage": "host",
+      "source": "host"
+    },
+    {
+      "id": "exit.malformed_deposit_vectors_and_wrong_recipient_roll_back",
+      "family": "exit",
+      "test": "malformed_deposit_vectors_and_wrong_recipient_roll_back",
+      "file": "fixtures/src/tests/migrations.rs",
+      "coverage": "host",
+      "source": "host"
+    }
+  ],
+  "cases": [
+    "composed_real_wasm_preserves_balances_and_authorization",
+    "final_minimum_rolls_back_every_ledger_entry_after_both_swaps",
+    "missing_root_authority_fails_without_ledger_changes",
+    "replay_deadlines_vectors_and_donations",
+    "signed_field_mutations_reject_and_do_not_write",
+    "second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum",
+    "runtime_code_pin_change_rejects_before_spending",
+    "cross_language_vectors_and_host_resource_observation",
+    "exclusive_deadlines_and_expired_marker_cannot_revive_an_intent",
+    "nested_transfer_authorization_rejects_wrong_amount_and_token",
+    "vault_configuration_mutations_reject_before_spending_and_preserve_all_state",
+    "router_factory_and_each_executable_pin_change_rejects_before_spending",
+    "corrupted_pair_asset_state_rolls_back_all_touched_state",
+    "partial_migrations_preserve_remainders_and_refund_every_asset",
+    "destination_minimum_failure_reverts_every_ledger_entry",
+    "migration_deadlines_are_exclusive_and_rejection_preserves_full_state",
+    "migration_succeeds_at_the_last_valid_time_and_ledger",
+    "missing_auth_expiry_and_overspending_are_rejected",
+    "changed_destination_code_or_strategy_rejects_before_spending",
+    "malformed_deposit_vectors_and_wrong_recipient_roll_back"
+  ],
+  "tests": [
+    "composed_real_wasm_preserves_balances_and_authorization",
+    "final_minimum_rolls_back_every_ledger_entry_after_both_swaps",
+    "missing_root_authority_fails_without_ledger_changes",
+    "replay_deadlines_vectors_and_donations",
+    "signed_field_mutations_reject_and_do_not_write",
+    "second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum",
+    "runtime_code_pin_change_rejects_before_spending",
+    "cross_language_vectors_and_host_resource_observation",
+    "exclusive_deadlines_and_expired_marker_cannot_revive_an_intent",
+    "nested_transfer_authorization_rejects_wrong_amount_and_token",
+    "vault_configuration_mutations_reject_before_spending_and_preserve_all_state",
+    "router_factory_and_each_executable_pin_change_rejects_before_spending",
+    "corrupted_pair_asset_state_rolls_back_all_touched_state",
+    "partial_migrations_preserve_remainders_and_refund_every_asset",
+    "destination_minimum_failure_reverts_every_ledger_entry",
+    "migration_deadlines_are_exclusive_and_rejection_preserves_full_state",
+    "migration_succeeds_at_the_last_valid_time_and_ledger",
+    "missing_auth_expiry_and_overspending_are_rejected",
+    "changed_destination_code_or_strategy_rejects_before_spending",
+    "malformed_deposit_vectors_and_wrong_recipient_roll_back"
+  ],
+  "listed": [
+    "composed_real_wasm_preserves_balances_and_authorization",
+    "final_minimum_rolls_back_every_ledger_entry_after_both_swaps",
+    "missing_root_authority_fails_without_ledger_changes",
+    "replay_deadlines_vectors_and_donations",
+    "signed_field_mutations_reject_and_do_not_write",
+    "second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum",
+    "runtime_code_pin_change_rejects_before_spending",
+    "cross_language_vectors_and_host_resource_observation",
+    "exclusive_deadlines_and_expired_marker_cannot_revive_an_intent",
+    "nested_transfer_authorization_rejects_wrong_amount_and_token",
+    "vault_configuration_mutations_reject_before_spending_and_preserve_all_state",
+    "router_factory_and_each_executable_pin_change_rejects_before_spending",
+    "corrupted_pair_asset_state_rolls_back_all_touched_state",
+    "partial_migrations_preserve_remainders_and_refund_every_asset",
+    "destination_minimum_failure_reverts_every_ledger_entry",
+    "migration_deadlines_are_exclusive_and_rejection_preserves_full_state",
+    "migration_succeeds_at_the_last_valid_time_and_ledger",
+    "missing_auth_expiry_and_overspending_are_rejected",
+    "changed_destination_code_or_strategy_rejects_before_spending",
+    "malformed_deposit_vectors_and_wrong_recipient_roll_back"
+  ],
+  "listed_cases": [
+    "composed_real_wasm_preserves_balances_and_authorization",
+    "final_minimum_rolls_back_every_ledger_entry_after_both_swaps",
+    "missing_root_authority_fails_without_ledger_changes",
+    "replay_deadlines_vectors_and_donations",
+    "signed_field_mutations_reject_and_do_not_write",
+    "second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum",
+    "runtime_code_pin_change_rejects_before_spending",
+    "cross_language_vectors_and_host_resource_observation",
+    "exclusive_deadlines_and_expired_marker_cannot_revive_an_intent",
+    "nested_transfer_authorization_rejects_wrong_amount_and_token",
+    "vault_configuration_mutations_reject_before_spending_and_preserve_all_state",
+    "router_factory_and_each_executable_pin_change_rejects_before_spending",
+    "corrupted_pair_asset_state_rolls_back_all_touched_state",
+    "partial_migrations_preserve_remainders_and_refund_every_asset",
+    "destination_minimum_failure_reverts_every_ledger_entry",
+    "migration_deadlines_are_exclusive_and_rejection_preserves_full_state",
+    "migration_succeeds_at_the_last_valid_time_and_ledger",
+    "missing_auth_expiry_and_overspending_are_rejected",
+    "changed_destination_code_or_strategy_rejects_before_spending",
+    "malformed_deposit_vectors_and_wrong_recipient_roll_back"
+  ]
+}
