@@ -795,52 +795,34 @@ fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
 }
 
 #[test]
-fn multiple_owners_have_independent_replay_lifecycles_and_receipt_ownership() {
+fn sequential_partial_exits_with_fresh_intent_ids_update_remaining_shares() {
     let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
-    let second_owner = Address::generate(&f.env);
-    let shared_intent_id = f.intent.intent_id.clone();
+    let vault_shares = token::Client::new(&f.env, &f.vault);
+    let initial_shares = vault_shares.balance(&f.owner);
 
-    // Fund second_owner with vault shares from f.owner
-    token::Client::new(&f.env, &f.vault).transfer(&f.owner, &second_owner, &f.intent.shares);
+    let first_shares = f.intent.shares / 3;
+    let second_shares = f.intent.shares / 2;
+    assert!(first_shares > 0 && second_shares > 0 && first_shares != second_shares);
 
-    // Owner 1 executes with shared_intent_id
-    let intent_one = f.intent.clone();
-    authorize(&f, &intent_one);
-    let receipt_one = GuardClient::new(&f.env, &f.guard).execute_exit(&intent_one);
-    assert_eq!(receipt_one.owner, f.owner);
-    assert_eq!(receipt_one.intent_id, shared_intent_id);
+    // First partial exit
+    let mut first_intent = f.intent.clone();
+    first_intent.shares = first_shares;
+    first_intent.intent_id = BytesN::from_array(&f.env, &[0xA1; 32]);
+    authorize(&f, &first_intent);
+    let receipt_one = GuardClient::new(&f.env, &f.guard).execute_exit(&first_intent);
+    assert_eq!(receipt_one.shares_spent, first_shares);
+    assert_eq!(vault_shares.balance(&f.owner), initial_shares - first_shares);
 
-    // Owner 1 cannot replay the same intent_id
+    // Second partial exit with a fresh intent_id and distinct share amount
+    let mut second_intent = f.intent.clone();
+    second_intent.shares = second_shares;
+    second_intent.intent_id = BytesN::from_array(&f.env, &[0xB2; 32]);
+    authorize(&f, &second_intent);
+    let receipt_two = GuardClient::new(&f.env, &f.guard).execute_exit(&second_intent);
+    assert_eq!(receipt_two.shares_spent, second_shares);
     assert_eq!(
-        GuardClient::new(&f.env, &f.guard).try_execute_exit(&intent_one),
-        Err(Ok(soroban_sdk::Error::from_contract_error(
-            Error::AlreadyExecuted as u32
-        )))
-    );
-
-    // Owner 2 can independently execute with the exact same intent_id
-    let mut intent_two = f.intent.clone();
-    intent_two.owner = second_owner.clone();
-    intent_two.recipient = second_owner.clone();
-    f.env.mock_auths(&[MockAuth {
-        address: &second_owner,
-        invoke: &MockAuthInvoke {
-            contract: &f.guard,
-            fn_name: "execute_exit",
-            args: vec![&f.env, intent_two.clone().into_val(&f.env)],
-            sub_invokes: &[],
-        },
-    }]);
-    let receipt_two = GuardClient::new(&f.env, &f.guard).execute_exit(&intent_two);
-    assert_eq!(receipt_two.owner, second_owner);
-    assert_eq!(receipt_two.intent_id, shared_intent_id);
-
-    // Owner 2 cannot replay either
-    assert_eq!(
-        GuardClient::new(&f.env, &f.guard).try_execute_exit(&intent_two),
-        Err(Ok(soroban_sdk::Error::from_contract_error(
-            Error::AlreadyExecuted as u32
-        )))
+        vault_shares.balance(&f.owner),
+        initial_shares - first_shares - second_shares
     );
 }
 
