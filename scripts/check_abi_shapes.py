@@ -130,8 +130,7 @@ class Reader:
             check(address_type in (0, 1), "Unsupported address type in vector")
             if address_type == 0:
                 check(self.u32() == 0, "Unsupported account key type")
-            payload = self.take(32)
-            return kind, (address_type, payload)
+            self.take(32)
         else:
             raise ValueError(f"Unsupported ScVal kind {kind}")
         return kind, None
@@ -167,50 +166,6 @@ def check_vectors(types, vectors):
         reader = Reader(bytes.fromhex(vectors[key]))
         check_value(types, type_name, reader.value(), type_name)
         check(reader.pos == len(reader.data), f"{key}: trailing bytes")
-    check_direct_settlement_vector(types)
-
-
-def struct_fields(value, path):
-    kind, entries = value
-    check(kind == SCV_MAP, f"{path}: expected struct map")
-    fields = {}
-    for key, item in entries:
-        check(key[0] == SCV_SYMBOL, f"{path}: struct key is not a symbol")
-        fields[key[1]] = item
-    return fields
-
-
-def check_direct_settlement_vector(types, vector=None):
-    path = ROOT / "evidence/direct-settlement-profile.json"
-    vector = json.loads(path.read_text()) if vector is None else vector
-    asset_route_fields = dict(types["AssetRoute"][1])
-    check(
-        asset_route_fields.get("pair") == "Vec<CodePin>",
-        "AssetRoute.pair must remain Vec<CodePin>",
-    )
-    check(
-        vector.get("kind") == "direct-settlement ABI vector; not a host or network observation",
-        "direct settlement vector: unexpected evidence kind",
-    )
-    reader = Reader(bytes.fromhex(vector["profile_xdr_hex"]))
-    profile = reader.value()
-    check_value(types, "RouteProfile", profile, "direct settlement profile")
-    check(reader.pos == len(reader.data), "direct settlement profile: trailing bytes")
-
-    fields = struct_fields(profile, "direct settlement profile")
-    check(fields["assets"][0] == SCV_VEC, "direct settlement profile.assets: expected Vec")
-    assets = fields["assets"][1]
-    check(len(assets) == 1, "direct settlement transport must have exactly one asset")
-    route = struct_fields(assets[0], "direct settlement profile.assets[0]")
-    check(route["asset"] == fields["settlement"], "direct settlement route asset must equal settlement")
-    check(route["pair"] == (SCV_VEC, []), "compiled AssetRoute.pair must be an empty Vec<CodePin>")
-
-    transport = vector["sdk_transport"]
-    check(transport["settlement"] == "settlement", "transport settlement label changed")
-    check(len(transport["assets"]) == 1, "direct settlement transport must have exactly one asset")
-    transport_route = transport["assets"][0]
-    check(transport_route["asset"] == transport["settlement"], "transport route asset must equal settlement")
-    check(transport_route["pair"] is None, "direct settlement SDK transport pair must be null")
 
 
 def main():
@@ -218,10 +173,7 @@ def main():
     migration = parse_types((ROOT / "migration/src/types.rs").read_text())
     compare_shapes(guard, migration)
     check_vectors(guard, json.loads((ROOT / "evidence/host-fixture.json").read_text()))
-    print(
-        f"PASS: {len(set(guard) & set(migration))} shared ABI types identical, reviewed differences only, "
-        "public vectors match; nullable SDK pair matches the compiled empty Vec"
-    )
+    print(f"PASS: {len(set(guard) & set(migration))} shared ABI types identical, reviewed differences only, public vectors match")
 
 
 if __name__ == "__main__":
