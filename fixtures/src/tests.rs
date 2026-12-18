@@ -831,6 +831,7 @@ fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
 /// ("Signed deadlines: final valid and first excluded"). The fixture starts at
 /// ledger 100, timestamp 1_000, and signs `valid_before_ledger = 124` and
 /// `valid_before_time = 1_120` under a profile of 64 ledgers / 300 seconds.
+/// This is controlled Soroban host coverage, not a testnet observation.
 #[test]
 fn signed_deadline_boundaries_final_valid_and_first_excluded() {
     fn expect_rejected(f: &Fixture, i: &ExitIntent, error: Error, label: &str) {
@@ -867,21 +868,60 @@ fn signed_deadline_boundaries_final_valid_and_first_excluded() {
     at(&f, 123, 1_120);
     expect_rejected(&f, &f.intent, Error::Expired, "first excluded timestamp");
 
-    // Furthest deadlines the profile admits at ledger 100, time 1_000: 164 and 1_300.
-    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
-    let mut i = f.intent.clone();
-    i.valid_before_ledger = 164;
-    i.valid_before_time = 1_300;
-    authorize(&f, &i);
-    GuardClient::new(&f.env, &f.guard).execute_exit(&i);
+    // The profile maximum is admitted; the receipt records the exact host ledger.
+    let maximum_ledger_fixture = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    let start_ledger = maximum_ledger_fixture.env.ledger().sequence();
+    let start_time = maximum_ledger_fixture.env.ledger().timestamp();
+    let max_future_ledger = start_ledger + maximum_ledger_fixture.profile.max_ledgers;
+    let mut max_ledger_intent = maximum_ledger_fixture.intent.clone();
+    max_ledger_intent.valid_before_ledger = max_future_ledger;
+    max_ledger_intent.valid_before_time = start_time + maximum_ledger_fixture.profile.max_seconds;
+    authorize(&maximum_ledger_fixture, &max_ledger_intent);
+    let receipt = GuardClient::new(&maximum_ledger_fixture.env, &maximum_ledger_fixture.guard)
+        .execute_exit(&max_ledger_intent);
+    assert_eq!((receipt.ledger, receipt.timestamp), (start_ledger, start_time));
 
-    // One past either maximum is refused before any write.
+    // The maximum deadline remains exclusive when the host reaches it.
+    let exclusive_deadline_fixture = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    let exclusive_deadline = exclusive_deadline_fixture.env.ledger().sequence()
+        + exclusive_deadline_fixture.profile.max_ledgers;
+    let mut exclusive_deadline_intent = exclusive_deadline_fixture.intent.clone();
+    exclusive_deadline_intent.valid_before_ledger = exclusive_deadline;
+    exclusive_deadline_intent.valid_before_time =
+        exclusive_deadline_fixture.env.ledger().timestamp()
+            + exclusive_deadline_fixture.profile.max_seconds;
+    at(
+        &exclusive_deadline_fixture,
+        exclusive_deadline,
+        exclusive_deadline_fixture.env.ledger().timestamp(),
+    );
+    expect_rejected(
+        &exclusive_deadline_fixture,
+        &exclusive_deadline_intent,
+        Error::Expired,
+        "maximum future ledger is exclusive",
+    );
+
+    // One past the configured maximum is refused before any write.
+    let beyond_maximum_fixture = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    let mut beyond_maximum_intent = beyond_maximum_fixture.intent.clone();
+    beyond_maximum_intent.valid_before_ledger = beyond_maximum_fixture
+        .env
+        .ledger()
+        .sequence()
+        + beyond_maximum_fixture.profile.max_ledgers
+        + 1;
+    expect_rejected(
+        &beyond_maximum_fixture,
+        &beyond_maximum_intent,
+        Error::DeadlineTooFar,
+        "ledger one past max_ledgers",
+    );
+
+    // One past the time maximum is refused before any write.
     let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut i = f.intent.clone();
-    i.valid_before_ledger = 165;
-    expect_rejected(&f, &i, Error::DeadlineTooFar, "ledger one past max_ledgers");
-    let mut i = f.intent.clone();
-    i.valid_before_time = 1_301;
+    i.valid_before_time = f.env.ledger().timestamp() + f.profile.max_seconds + 1;
     expect_rejected(&f, &i, Error::DeadlineTooFar, "time one past max_seconds");
 }
 
