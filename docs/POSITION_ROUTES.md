@@ -1,11 +1,34 @@
 # Testnet vaults and redemption outputs
 
-The deployment now has two actual strategy-free DeFindex vaults: the original MKA/MKB vault and an MKOUT vault. Each supports MKOUT, MKA and MKB redemption outputs. A separate immutable guard profile binds every vault/output combination to the exact vault, router, factory, settlement asset and required direct pairs. The original guard and profile remain valid; guard WASM and ABI are unchanged.
+The deployment now has two actual strategy-free DeFindex vaults: the original MKA/MKB vault and an MKOUT vault. Both vaults can redeem into MKA and MKB, the MKOUT vault can also redeem into MKOUT, and the MKA/MKB vault has no committed profile that redeems into MKOUT; the matrix below lists all six vault-order/output-token combinations and marks the uncovered one. A separate immutable guard profile binds every deployed vault/output combination to the exact vault, router, factory, settlement asset and required direct pairs. The original guard and profile remain valid; guard WASM and ABI are unchanged.
 
 `evidence/testnet-position-routes.json` records the actual MKA/MKB liquidity transaction, second vault deployment/seed and five additional guard deployments. Bundle fields were verified against actual testnet instances, executable hashes, metadata and on-chain profiles before both application registries were updated. The original two MKA/MKOUT and MKB/MKOUT pairs remain in use.
 
 An output equal to an underlying asset is returned directly; the other withdrawn assets are converted into it. The single-asset MKOUT vault can return MKOUT without a swap. Neither case may spend the owner's existing token balances to satisfy the final minimum. Positions are share balances grouped by vault, not by deposit or output profile.
 
 Reproduce deployment from the combined workspace with `./scripts/pnpm --filter @mierkhat/sdk exec tsx scripts/testnet-position-routes.ts`. It needs the existing dedicated testnet fixture keys in the ignored local source and actual token balances. It checkpoints public transaction hashes before submission and retains exact signed retry bytes only in the ignored private directory. An uncertain operation is reconciled using the same hash and bytes.
+
+## Route matrix by vault asset order and output token
+
+A profile is identified by two things: the positional vault asset order in `profile.assets`, and the output token, which is always `profile.settlement`. The order matters because `ExitIntent.min_withdraw` and `ExitIntent.min_swap` are signed as parallel vectors over that order, and because the settlement entry must be the one that carries no conversion pair.
+
+The rule that produces the route, stated once so the rows are reproducible: an asset equal to the output token is returned directly and has `pair: null`; every other withdrawn asset is converted into the output token through exactly one direct pair, so the number of conversion pairs equals the number of vault assets that differ from the output token. Two assets with one differing gives one pair, two differing gives two pairs, and an output equal to the only asset gives none.
+
+<!-- route-matrix:start -->
+| Vault asset order (positional) | Output token | Conversion pairs | Route | Committed bundle |
+| --- | --- | ---: | --- | --- |
+| MKA, MKB | MKA | 1 | MKA direct (no swap); MKB→MKA via CBZZUUXYF5IXJ3E46E66IUJP3M6C6HT3I5E3LUSQKRY2W65FSKRJ5OF2 | positions-dual-mka-v1 |
+| MKA, MKB | MKB | 1 | MKA→MKB via CBZZUUXYF5IXJ3E46E66IUJP3M6C6HT3I5E3LUSQKRY2W65FSKRJ5OF2; MKB direct (no swap) | positions-dual-mkb-v1 |
+| MKA, MKB | MKOUT | 2 | MKA→MKOUT and MKB→MKOUT (not deployed) | not reproduced |
+| MKOUT | MKA | 1 | MKOUT→MKA via CAAROB2VSLSORTRLQ7OSND5YXFYQWOI4ZYQ5VHOXHGFINZCOVHAT4FD4 | positions-mkout-mka-v1 |
+| MKOUT | MKB | 1 | MKOUT→MKB via CDFKGGP5SRNNNCEAZ4ECGWAQT4O3BU3IUY65VF6QU5MYN4Z5Q7KYELZH | positions-mkout-mkb-v1 |
+| MKOUT | MKOUT | 0 | MKOUT direct (no swap) | positions-mkout-mkout-v1 |
+<!-- route-matrix:end -->
+
+The row marked `not reproduced` is the combination the guard allows but that has no committed deployment: the MKA/MKB vault converting both underlyings into MKOUT needs two direct pairs (MKA/MKOUT and MKB/MKOUT), and `README.md` describes at most two direct swaps, but `evidence/testnet-position-routes.json` contains no such profile, guard deployment or liquidity transaction. The table shows it so the gap is visible, not to claim it works: treat that row as unsupported until a deployment and its hashes are committed.
+
+Every other row is an actual guard deployment with a verified on-chain profile: five rows, one distinct immutable guard executable per row, all sharing guard WASM hash `515bcffd6ee75c51cf4ff65b054751e562a5f6ad8814cce4c9b9572942e91269`. The MKA/MKB vault therefore has two committed output routes (MKA and MKB) and the MKOUT vault has three (MKOUT, MKA, MKB), which is what the five bundles show.
+
+Reproduce the table with `python3 -B scripts/check_position_routes.py` and its failure cases with `python3 -B -m unittest discover -s scripts -p test_position_routes.py`. The check reads the committed evidence, validates each profile (settlement route without a pair, every other asset with a distinct pair address and hash, at most two assets, no duplicate combination), regenerates the rows and fails if this section differs by one character. `--write` regenerates the block. It does not contact the network, and it does not prove the deployments still respond: it proves only that the document matches what was recorded.
 
 These self-issued testnet assets have no monetary value. The deployment does not establish support for strategy-bearing production vaults or authorize mainnet.
