@@ -19,6 +19,32 @@ The migration intent wraps the existing source-share and withdrawal/conversion c
 
 There are no approvals, mutable registries, upgrades, pause, fee collection or sweeping methods. Failed conditions propagate to the root invocation and revert action state. Network fees/source sequence can still be consumed. A migration preserves the source remainder; it does not create another cosmetic deposit position.
 
+## Route admission checklist
+
+Apply this to every new migration profile. It does not enable a route or widen what the executable accepts: admission is limited to testnet and to the assets, pairs, router, factory and executables already in [testnet-migration-routes.json](../evidence/testnet-migration-routes.json). Anything outside that set is a separate, reviewed scope change.
+
+Planning, signed review and committed evidence are separate stages with separate artifacts. None stands in for another.
+
+**Stage 1: migration planning** (a candidate file with the layout of the route evidence)
+
+- [ ] Supported source assets: one or two distinct admitted SACs, each listed in `tokens`; a direct admitted pair for every asset except the settlement token.
+- [ ] Supported destination assets: the same rules.
+- [ ] Separate vaults: the source and destination vaults differ, and neither is the router, factory or migration executable.
+- [ ] Pinned executables: the migration WASM digest, both vault digests, router, factory and pairs match admitted pins.
+- [ ] No scope expansion: testnet passphrase and network ID, schema 1, 300 seconds, 64 ledgers, and a `profileHash` that matches the planned fields.
+
+**Stage 2: signed review** (a person's approval, recorded outside the candidate file)
+
+- [ ] A maintainer approves the exact `profileHash`. The `reviewed` flag in a bundle is not that approval.
+
+**Stage 3: committed migration evidence** (what the ledger recorded)
+
+- [ ] The upload and deployment transactions have a hash and ledger, and their return values match the executable digest and contract ID.
+- [ ] The new epoch and its (source, destination) pair are added to `EXPECTED_ROUTES` in [check_migration_routes.py](../scripts/check_migration_routes.py).
+- [ ] The evidence is reproducible offline with the commands below.
+
+`python3 -B scripts/check_route_admission.py --file <candidate.json>` checks stages 1 and 3 and reports each bundle as `rejected`, `evidence-pending` (a sound plan with no transactions yet; omit `guard` until it is deployed) or `eligible-for-review`. It exits non-zero unless every bundle is eligible, and it cannot check stage 2. Without `--file` it checks the committed profiles. Synthetic passing and failing candidates are in [test_route_admission.py](../scripts/test_route_admission.py): run `python3 -B -m unittest discover -s scripts -p test_route_admission.py`.
+
 ## ABI and receipts
 
 The root is `execute_migration(MigrationIntent)`, with an independently generated SDK specification. The profile hash encodes `MigrationProfile`; it must not be replaced with the source `RouteProfile` hash. Receipt fields include the source share spend, internal settlement quantity, destination identity/shares, deposits, conversions, ordered refund assets/amounts, intent/profile hashes and ledger/time.
