@@ -805,6 +805,64 @@ fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
     );
 }
 
+/// Pins the signed-deadline boundaries documented in docs/ARCHITECTURE.md
+/// ("Signed deadlines: final valid and first excluded"). The fixture starts at
+/// ledger 100, timestamp 1_000, and signs `valid_before_ledger = 124` and
+/// `valid_before_time = 1_120` under a profile of 64 ledgers / 300 seconds.
+#[test]
+fn signed_deadline_boundaries_final_valid_and_first_excluded() {
+    fn expect_rejected(f: &Fixture, i: &ExitIntent, error: Error, label: &str) {
+        authorize(f, i);
+        let before = f.env.to_snapshot();
+        assert_eq!(
+            GuardClient::new(&f.env, &f.guard).try_execute_exit(i),
+            Err(Ok(soroban_sdk::Error::from_contract_error(error as u32))),
+            "{label}"
+        );
+        assert_ledger_restored!(before, f.env.to_snapshot(), "{}", label);
+    }
+    fn at(f: &Fixture, ledger: u32, time: u64) {
+        f.env.ledger().with_mut(|l| {
+            l.sequence_number = ledger;
+            l.timestamp = time;
+        });
+    }
+
+    // Final valid ledger and final valid timestamp together: ledger 123, time 1_119.
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    at(&f, 123, 1_119);
+    authorize(&f, &f.intent);
+    let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
+    assert_eq!((receipt.ledger, receipt.timestamp), (123, 1_119));
+
+    // First excluded ledger: 124 == valid_before_ledger, time still valid.
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    at(&f, 124, 1_119);
+    expect_rejected(&f, &f.intent, Error::Expired, "first excluded ledger");
+
+    // First excluded timestamp: 1_120 == valid_before_time, ledger still valid.
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    at(&f, 123, 1_120);
+    expect_rejected(&f, &f.intent, Error::Expired, "first excluded timestamp");
+
+    // Furthest deadlines the profile admits at ledger 100, time 1_000: 164 and 1_300.
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    let mut i = f.intent.clone();
+    i.valid_before_ledger = 164;
+    i.valid_before_time = 1_300;
+    authorize(&f, &i);
+    GuardClient::new(&f.env, &f.guard).execute_exit(&i);
+
+    // One past either maximum is refused before any write.
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    let mut i = f.intent.clone();
+    i.valid_before_ledger = 165;
+    expect_rejected(&f, &i, Error::DeadlineTooFar, "ledger one past max_ledgers");
+    let mut i = f.intent.clone();
+    i.valid_before_time = 1_301;
+    expect_rejected(&f, &i, Error::DeadlineTooFar, "time one past max_seconds");
+}
+
 #[test]
 fn sequential_partial_exits_with_fresh_intent_ids_update_remaining_shares() {
     let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);

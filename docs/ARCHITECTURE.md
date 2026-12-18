@@ -260,6 +260,97 @@ events it emitted. It does not restore:
 - archived dependencies, which may need a separately reviewed restore transaction before a retry can be prepared;
 - the liquidity and prices observed during simulation, which a retry cannot assume.
 
+## Signed deadlines: final valid and first excluded
+
+An `ExitIntent` carries two signed deadlines, `valid_before_ledger` and
+`valid_before_time`. Both are exclusive, and both must hold. The guard checks
+them against the ledger in which the transaction is applied, not against the
+submitter's clock (`guard/src/lib.rs`, rows 5 and 6 above):
+
+| Check | Condition, with `L = env.ledger().sequence()` and `T = env.ledger().timestamp()` | Error |
+| --- | --- | --- |
+| still valid | `L < valid_before_ledger` **and** `T < valid_before_time` | `Expired` |
+| not too far ahead | `valid_before_ledger <= L + max_ledgers` **and** `valid_before_time <= T + max_seconds` | `DeadlineTooFar` |
+
+So the final valid ledger is `valid_before_ledger - 1` and the final valid
+timestamp is `valid_before_time - 1`. The deadline value itself is the first
+excluded boundary. The two limits are independent, and whichever one is reached
+first ends the intent. Both immutable profiles pin `max_ledgers = 64` and
+`max_seconds = 300`.
+
+### Ledger example (host test)
+
+The host fixture starts at ledger 100, timestamp 1,000, and signs
+`valid_before_ledger = 124` and `valid_before_time = 1_120`.
+`signed_deadline_boundaries_final_valid_and_first_excluded` in
+`fixtures/src/tests.rs` pins every boundary below. Each rejection asserts the
+exact error and an unchanged ledger snapshot:
+
+| Applied at ledger `L`, time `T` | Intent deadlines (ledger, time) | Result |
+| --- | --- | --- |
+| 123, 1,119 | 124, 1,120 | succeeds: final valid ledger and final valid timestamp; the receipt reports `ledger = 123`, `timestamp = 1119` |
+| 124, 1,119 | 124, 1,120 | `Expired`: first excluded ledger |
+| 123, 1,120 | 124, 1,120 | `Expired`: first excluded timestamp |
+| 100, 1,000 | 164, 1,300 | succeeds: the furthest deadlines the profile admits (`100 + 64`, `1000 + 300`) |
+| 100, 1,000 | 165, 1,120 | `DeadlineTooFar`: one ledger past `max_ledgers` |
+| 100, 1,000 | 124, 1,301 | `DeadlineTooFar`: one second past `max_seconds` |
+
+Two existing cases cover the same boundaries from the other side:
+`exclusive_deadlines_and_expired_marker_cannot_revive_an_intent` signs
+`valid_before_ledger = 101` and is refused with `Expired` once the ledger
+reaches 101, even after the replay marker is removed. It also refuses
+`valid_before_time = 1000` at time 1,000. `signed_field_mutations_reject_and_do_not_write`
+rejects ledger deadlines 100 and 165 and time deadline 1,301 without writing
+anything.
+
+Reproduce with the artifacts from `fixtures/README.md` in place:
+
+```bash
+cargo test -p mierkhat-fixtures --locked signed_deadline_boundaries
+```
+
+### Wall-clock example (testnet record)
+
+`evidence/testnet-fixture.json` records a real exit for intent `77d4e6c7…`.
+Ledger timestamps are Unix seconds of the ledger close time, shown here in UTC:
+
+| Point | Ledger | Timestamp | UTC |
+| --- | ---: | ---: | --- |
+| applied (`receipt.ledger`, `receipt.receipt.timestamp`) | 5,400,050 | 1,793,023,837 | 2026-10-26 14:10:37 |
+| final valid | 5,400,069 | 1,793,023,936 | 2026-10-26 14:12:16 |
+| first excluded (`authFixture.intent.valid_before_*`) | 5,400,070 | 1,793,023,937 | 2026-10-26 14:12:17 |
+
+The exit committed with 20 ledgers and 100 seconds to spare, well inside the
+64-ledger and 300-second maxima. Testnet closed about one ledger every
+5 seconds here, so 64 ledgers is roughly 320 seconds, and the time limit
+usually binds first. Do not rely on that: the guard enforces both limits.
+`observedAt` (14:10:38.720Z) is when the client saw the result. It is not an
+input to the contract.
+
+### Contract deadlines versus envelope bounds, fees and sequence
+
+The transaction in `authFixture.unsignedXdr` also carries network
+preconditions: `timeBounds.maxTime = 1793023936` and
+`ledgerBounds.maxLedger = 5400070`. The network treats `maxTime` as inclusive
+and `maxLedger` as exclusive, so the envelope expires at exactly the same final
+valid ledger and second as the signed intent. The two layers have different
+effects:
+
+- **Envelope bounds** are enforced by the network. A late envelope is refused
+  as too late and never reaches the guard, so it has no contract effect.
+- **Signed intent deadlines** are enforced by the guard inside an applied
+  transaction. `Expired` or `DeadlineTooFar` reverts all contract state, and
+  no shares, tokens, replay marker or event remain. As described under "What
+  rollback does not cover", the applied transaction still pays its network fee
+  and consumes its source sequence number. The recorded success above paid
+  `actualFee = 581691` stroops; that fee is not a receipt amount.
+
+Because the intent is the authorization, the envelope bounds are a convenience
+for submitters and give no protection on their own. A different envelope that
+carries the same signed intent is still limited by the guard's own deadline
+check, and by the replay marker, whose TTL runs through `valid_before_ledger`.
+A retry after the boundary needs a new intent with new deadlines.
+
 ## Atomicity and replay
 
 A failing condition reverses all contract state, including earlier swaps. Fees and source sequence are outside that guarantee. The replay marker stays live beyond intent validity, so another envelope with the same intent cannot commit a second exit. Host tests compare touched ledger state for rollback; actual testnet evidence records independent success, minimum failure and replay rejection.
