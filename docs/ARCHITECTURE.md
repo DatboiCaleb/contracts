@@ -34,6 +34,91 @@ flowchart TD
     S1 --> S2["transaction commits: receipt is valid"]
 ```
 
+### Invocation and authorization: a confirmed testnet exit
+
+The outer call is `guard.execute_exit(intent)`. The owner authorizes that exact
+call and intent; in the executable fixture, the owner's authorization tree
+contains one nested authorization for the vault share-token transfer from the
+owner to the guard. It does **not** authorize the later asset conversion. For
+each non-settlement asset, the guard instead delegates one precise nested token
+transfer to the router: that asset's
+`transfer(guard, pinned_pair, measured_amount)`. The guard does not give the
+router general authority, and neither authorization is an allowance.
+
+In the diagram, those authorization scopes are the ones enforced by
+`execute_exit` and exercised by the strict-auth host fixture; the quantities
+are from the separate successful public testnet execution below.
+
+```mermaid
+sequenceDiagram
+    actor O as Owner
+    participant G as Guard
+    participant V as Vault / share token
+    participant A as MKA token
+    participant B as MKB token
+    participant R as Soroswap router
+    participant PA as MKA/MKOUT pair
+    participant PB as MKB/MKOUT pair
+    participant S as MKOUT token
+
+    O->>G: execute_exit(intent)
+    Note over O,G: Owner authorizes this exact intent; the fixture's owner auth tree has one child: V.transfer(O, G, 500,000,000 shares).
+    G->>V: transfer(O, G, 500,000,000 shares)
+    Note over G,V: This share transfer is authorized by the owner, not by guard delegation.
+    G->>V: withdraw(500,000,000 shares, min_amounts, from=G)
+    V->>A: transfer(V, G, 250,000,000 MKA)
+    V->>B: transfer(V, G, 250,000,000 MKB)
+    V-->>G: [250,000,000, 250,000,000]
+    Note over V,G: Vault withdrawal consumes the guard-held shares; the vault moves its underlyings to the guard.
+
+    G->>R: swap_exact_tokens_for_tokens(MKA, MKOUT, 250,000,000, to=G)
+    Note over G,R: Guard delegates only nested A.transfer(G, PA, 250,000,000) via authorize_as_current_contract.
+    R->>A: transfer(G, PA, 250,000,000)
+    R->>PA: swap MKA for MKOUT
+    PA->>S: transfer(PA, G, 243,744,548 MKOUT)
+    S-->>G: 243,744,548 MKOUT
+
+    G->>R: swap_exact_tokens_for_tokens(MKB, MKOUT, 250,000,000, to=G)
+    Note over G,R: Guard delegates only nested B.transfer(G, PB, 250,000,000) via authorize_as_current_contract.
+    R->>B: transfer(G, PB, 250,000,000)
+    R->>PB: swap MKB for MKOUT
+    PB->>S: transfer(PB, G, 243,744,548 MKOUT)
+    S-->>G: 243,744,548 MKOUT
+
+    G->>S: transfer(G, O, 487,489,096 MKOUT)
+    S-->>O: 487,489,096 MKOUT
+    Note over G,S: Guard sends the measured settlement delta to the owner; no owner authorization is reused here.
+```
+
+The amounts are raw token units (7 decimals). This successful public testnet
+example is recorded in [testnet-journey.json](../evidence/testnet-journey.json):
+transaction `c2c0daa727beb8ae74e8a14abea6ad124da2f2ee23905cb4e337cc6ce6ba608e`
+confirmed at ledger 5,413,948. Its receipt reports `sharesSpent = 500,000,000`,
+`withdrawn = [250,000,000, 250,000,000]`,
+`swappedOut = [243,744,548, 243,744,548]`, and
+`received = 487,489,096`. The evidence records the owner share balance changing
+from 500,000,000 to zero, MKA and MKB remaining at 9,750,000,000 each, and
+MKOUT increasing from 10,000,000,000 to 10,487,489,096. Thus the owner's
+pre-existing underlying balances did not fund the swaps.
+
+The authorization paths and balance assertions are independently executable
+in the compiled-WASM host fixture:
+`cargo test -p mierkhat-fixtures --locked composed_real_wasm_preserves_balances_and_authorization`.
+Its `authorize()` helper in `fixtures/src/tests.rs` supplies exactly the owner
+authorization tree shown above, while strict mock authorization is enabled;
+the guard's `authorize_as_current_contract` call in `guard/src/lib.rs` supplies
+the nested router transfer authorization. Follow the artifact prerequisites in
+[the fixture README](../fixtures/README.md). This command exercises the host
+fixture, not the public network transaction; the latter's confirmed status,
+receipt, and balance snapshots are the separate evidence cited above.
+
+Contract balance effects are distinct from transaction accounting. In the
+same testnet record, native balance fell from 99,999,732,900 to 99,999,677,176
+stroops, exactly the recorded 55,724-stroop network fee; the account sequence
+advanced from 23,251,943,623,229,442 to 23,251,943,623,229,443. Neither is an
+asset movement performed by the guard. The transaction's receipt ledger is
+5,413,948; the later `afterExit` snapshot was taken at ledger 5,413,995.
+
 ### Which checks run before any asset moves
 
 Phase 1 touches read-only state, the owner authorization and the guard's own
