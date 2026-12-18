@@ -26,6 +26,7 @@ const GUARD: &[u8] = include_bytes!("../../target/wasm32v1-none/release/mierkhat
 #[derive(Clone, Copy)]
 enum FixtureCase {
     TwoAssetsWithSeparateSettlement,
+    TwoAssetsWithEmptySettlementBalance,
     TwoAssetsWithSettlementUnderlying,
     OneAssetWithSeparateSettlement,
 }
@@ -174,7 +175,8 @@ fn pin(env: &Env, address: &Address, wasm: &[u8]) -> CodePin {
 }
 fn fixture(case: FixtureCase) -> Fixture {
     let (settlement_underlying, one_asset) = match case {
-        FixtureCase::TwoAssetsWithSeparateSettlement => (false, false),
+        FixtureCase::TwoAssetsWithSeparateSettlement
+        | FixtureCase::TwoAssetsWithEmptySettlementBalance => (false, false),
         FixtureCase::TwoAssetsWithSettlementUnderlying => (true, false),
         FixtureCase::OneAssetWithSeparateSettlement => (false, true),
     };
@@ -293,6 +295,10 @@ fn fixture(case: FixtureCase) -> Fixture {
         vec![&env, 10_000_000_000i128, 10_000_000_000i128]
     };
     v.deposit(&amounts, &amounts, &owner, &false);
+    if matches!(case, FixtureCase::TwoAssetsWithEmptySettlementBalance) {
+        let settlement = token::StellarAssetClient::new(&env, &out);
+        settlement.burn(&owner, &settlement.balance(&owner));
+    }
     let profile = RouteProfile {
         schema: 1,
         network_id: env.ledger().network_id(),
@@ -420,6 +426,22 @@ fn composed_real_wasm_preserves_balances_and_authorization() {
             assert!(f.env.storage().temporary().get_ttl(&key) >= 25);
         });
     }
+}
+
+#[test]
+fn exit_credits_exact_receipt_to_previously_empty_settlement_balance() {
+    let f = fixture(FixtureCase::TwoAssetsWithEmptySettlementBalance);
+    authorize(&f, &f.intent);
+    let settlement = token::Client::new(&f.env, &f.settlement);
+    let owner_settlement_before = settlement.balance(&f.owner);
+    assert_eq!(owner_settlement_before, 0);
+
+    let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
+    let owner_settlement_after = settlement.balance(&f.owner);
+
+    assert!(receipt.received > 0);
+    assert_eq!(owner_settlement_after - owner_settlement_before, receipt.received);
+    assert_eq!(owner_settlement_after, receipt.received);
 }
 
 #[test]
