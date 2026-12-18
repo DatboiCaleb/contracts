@@ -793,6 +793,38 @@ fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
     );
 }
 
+#[test]
+fn sequential_partial_exits_with_fresh_intent_ids_update_remaining_shares() {
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    let vault_shares = token::Client::new(&f.env, &f.vault);
+    let initial_shares = vault_shares.balance(&f.owner);
+
+    let first_shares = f.intent.shares / 3;
+    let second_shares = f.intent.shares / 2;
+    assert!(first_shares > 0 && second_shares > 0 && first_shares != second_shares);
+
+    // First partial exit
+    let mut first_intent = f.intent.clone();
+    first_intent.shares = first_shares;
+    first_intent.intent_id = BytesN::from_array(&f.env, &[0xA1; 32]);
+    authorize(&f, &first_intent);
+    let receipt_one = GuardClient::new(&f.env, &f.guard).execute_exit(&first_intent);
+    assert_eq!(receipt_one.shares_spent, first_shares);
+    assert_eq!(vault_shares.balance(&f.owner), initial_shares - first_shares);
+
+    // Second partial exit with a fresh intent_id and distinct share amount
+    let mut second_intent = f.intent.clone();
+    second_intent.shares = second_shares;
+    second_intent.intent_id = BytesN::from_array(&f.env, &[0xB2; 32]);
+    authorize(&f, &second_intent);
+    let receipt_two = GuardClient::new(&f.env, &f.guard).execute_exit(&second_intent);
+    assert_eq!(receipt_two.shares_spent, second_shares);
+    assert_eq!(
+        vault_shares.balance(&f.owner),
+        initial_shares - first_shares - second_shares
+    );
+}
+
 #[soroban_sdk::contract]
 struct AuthorizationProbe;
 #[soroban_sdk::contractimpl]
