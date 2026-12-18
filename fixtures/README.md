@@ -35,3 +35,5 @@ cargo test -p mierkhat-fixtures --locked
 - **Missing-artifact error path (fresh checkout without `artifacts/*.wasm`)**: Running `cargo test -p mierkhat-fixtures --locked` before `./scripts/build-upstream.py` and `./scripts/build-guard.sh` fails at compile time inside `soroban_sdk::contractimport!` / `include_bytes!` because `artifacts/defindex_vault.wasm` does not exist.
 
 The `extend_life_refreshes_only_instance_storage` case checks repeated lifecycle calls against the embedded guard WASM in the Soroban host: it verifies instance TTL renewal, unchanged profile/hash, and an unchanged unrelated temporary entry. This is host-fixture evidence, not evidence about the currently deployed executable.
+
+The exit dependency tests whose names start with `pre_execution_` change a pinned vault, router, factory, pair or configuration before calling `execute_exit`. They assert `DependencyChanged` through one shared pre-execution assertion and require the full ledger to roll back. The guard runs a second dependency check after asset movement; these host cases cover the pre-execution path only, and no host result is evidence about the currently deployed executable.

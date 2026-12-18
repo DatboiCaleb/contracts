@@ -65,7 +65,7 @@ fn sac(env: &Env, asset: &Address) {
         Error::UnsupportedIdentity,
     );
 }
-fn dependencies(env: &Env, p: &RouteProfile) {
+fn check_dependencies(env: &Env, p: &RouteProfile) {
     let guard = env.current_contract_address();
     ensure(
         env,
@@ -157,6 +157,14 @@ fn dependencies(env: &Env, p: &RouteProfile) {
         }
     }
 }
+// Runs once per exit before the replay marker is written or any asset moves.
+fn pre_execution_dependencies(env: &Env, p: &RouteProfile) {
+    check_dependencies(env, p);
+}
+// Runs once per exit after every asset movement and before the receipt is built.
+fn post_execution_dependencies(env: &Env, p: &RouteProfile) {
+    check_dependencies(env, p);
+}
 fn maintain(env: &Env) {
     // Five second cadence is a TTL target, never a deadline oracle.
     let max = env.storage().max_ttl();
@@ -170,7 +178,7 @@ pub struct Guard;
 #[contractimpl]
 impl Guard {
     pub fn __constructor(env: Env, profile: RouteProfile) {
-        dependencies(&env, &profile);
+        check_dependencies(&env, &profile);
         let digest: BytesN<32> = env.crypto().sha256(&profile.clone().to_xdr(&env)).into();
         env.storage().instance().set(&Key::Profile, &profile);
         env.storage().instance().set(&Key::Digest, &digest);
@@ -266,7 +274,7 @@ impl Guard {
             Error::AlreadyExecuted,
         );
         intent.owner.require_auth();
-        dependencies(&env, &p);
+        pre_execution_dependencies(&env, &p);
         let s0 = balance(&env, &p.vault.address, &intent.owner);
         let g0 = balance(&env, &p.vault.address, &me);
         ensure(&env, s0 >= intent.shares, Error::InsufficientShares);
@@ -402,7 +410,7 @@ impl Guard {
                 );
             }
         }
-        dependencies(&env, &p);
+        post_execution_dependencies(&env, &p);
         maintain(&env);
         let receipt = ExitReceipt {
             intent_id: intent.intent_id.clone(),
