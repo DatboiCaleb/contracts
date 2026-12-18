@@ -18,6 +18,8 @@ These files contain public observations, never private keys or exact retry envel
 | [upstream-build.json](../evidence/upstream-build.json)                       | Source commits, locks, sizes and SHA-256 provenance                                                                                                               |
 | [toolchain.json](../evidence/toolchain.json)                                 | Tool pins and deployed guard hash                                                                                                                                 |
 
+[Offline evidence checks](EVIDENCE_CHECKS.md) index tested exit routes, report migration headroom, state which network settings apply to a measurement and define restoration outcomes.
+
 The Freighter exit hash is `295cc18416587e0551bb8f98630f593b3c13a4522c1208297ac1ff3559de6c9e`.
 
 The restore confirmed while target entries were live; it does not prove an archived-to-live transition. Horizon lacks contract return metadata, so transaction success alone is not a decoded guard receipt. Positive tests do not replace independent security review. See [remaining gates](RELEASE_STATUS.md).
@@ -29,6 +31,19 @@ The restore confirmed while target entries were live; it does not prove an archi
 - [Pending migration account change](../evidence/freighter-migration-identity-change.json): actual account switch, late approval and zero submissions.
 - [Signed migration rollback](../evidence/testnet-migration-rollback.json): destination minimum error 1012 and equality of all 31 non-account footprint values.
 - [Migration resource headroom](../evidence/testnet-migration-resources.json): both committed routes against current protocol limits, all ten measured limits with at least 20 percent headroom.
+
+## Evidence status report
+
+An artifact's presence does not establish a fresh, successful live run. `scripts/evidence_status.py` derives a read-only report from the checked-in records and never writes to `evidence/`:
+
+```sh
+python3 scripts/evidence_status.py --reference-date 2026-12-17 [--max-age-days 30] [--format json] [files...]
+```
+
+- **Evidence levels** (journey and exit-tools records): `wallet_observation` (no transaction hash), `submitted_hash` (valid hash, no outcome), `verified_outcome` (matching hash, `succeeded`/`SUCCESS`, ledger; a guarded receipt must also carry the same ledger, owner and intent hash) and `inconsistent` (listed with the failed check).
+- **Advisory versus signed:** readiness, plan, watch, watch review and shared migration review sections are read-only checks. Only a confirmed guarded operation with a verified receipt is counted as a receipt.
+- **Identity change:** `freighter-migration-identity-change.json` is categorized `wallet_cancellation_observation`. It is never a migration receipt; a record that lacks the switch/zero-submission assertions or carries transaction data is `incomplete_or_inconsistent`.
+- **Freshness:** `--reference-date` is required (no wall clock). A record whose latest timestamp is within `--max-age-days` (default 30) is `recent`, otherwise `historical`; `recent` is not proof of a live run. Exact hashes and ledgers are echoed unchanged.
 
 ## Reproducing a read-only historical receipt check
 
@@ -93,3 +108,18 @@ When Stellar testnet resets, previously recorded transaction hashes and contract
 3. **Distinguish archived evidence from fresh validation**:
    - **Archived / pre-reset evidence**: Older `checkedAt` timestamps, pre-reset `ledger` numbers, or `rpcStatus: "NOT_FOUND"` with `outsideRpcRetention: true` (as in [archive-observation.json](../evidence/archive-observation.json)). After a full testnet reset, both RPC and Horizon for the new network will return `404` for pre-reset hashes.
    - **Fresh deployment validation**: Requires a new `checkedAt` after the reset, newly deployed contract IDs, post-reset `ledger` and `settingsLedger` values, fresh [testnet-network-settings.json](../evidence/testnet-network-settings.json), and a new signed end-to-end transaction receipt.
+
+## Offline record validators
+
+These commands read committed files only. They never rewrite a record or run a live test, so a pass means the record is complete and self-consistent, not that a fresh run succeeded. Each accepts `--file` to check another copy and exits non-zero with the failing field.
+
+| Command | What must hold |
+| --- | --- |
+| `python3 -B scripts/check_host_provenance.py` | [host-fixture.json](../evidence/host-fixture.json) is the unchanged historical record, or a new observation carries provenance naming the generator, the pinned Rust and `soroban-sdk` versions and the fixture scope. |
+| `python3 -B scripts/summarize_archive.py` | Prints the archival summary below. Fails on a mismatched observed hash, an unreadable or duplicate ledger key, or a missing timestamp. |
+| `python3 -B scripts/check_recovery_matrix.py` | Case names, transaction hashes and signed-envelope digests are unique; every case has a matching observed hash; `rawStatus`, `state`, receipt and ledger agree. |
+| `python3 -B scripts/check_crash_recovery.py` | The reported hash equals the observed hash, the status is a confirmed success and the recovery assertions hold. |
+
+The host fixture test writes provenance into every new observation at `.tooling/host-fixture.json`; check it with `--file .tooling/host-fixture.json`. The checked-in record predates provenance and is recognised by its content, so editing it fails the check.
+
+The archival summary takes the historical transaction from [archive-observation.json](../evidence/archive-observation.json), the ledger keys and TTLs from [restoration-readiness.json](../evidence/restoration-readiness.json) and public role names from [testnet-fixture.json](../evidence/testnet-fixture.json). Timestamps are the ones stored in those records. `successfulTransitions` stays empty unless an entry was seen missing, a later restore succeeded and the same key was then live: absence alone is never a success.

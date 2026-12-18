@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "key": [
+    "vault",
+    "outputAsset"
+  ],
+  "sources": [
+    "evidence/testnet-position-routes.json",
+    "evidence/testnet-fixture.json",
+    "evidence/freighter-position-routes.json"
+  ],
+  "routes": [
+    {
+      "vault": "CA7BC5WFIE4TEE7UATJQDWMLMO242B5S3GCVZOGXHYEDABXLZNKXBBWX",
+      "outputAsset": "CBNVWZ5GBPOEISLJDBIVZS5MQASTX3ZK773CGXYBB2KN42GY2YS3JL5W",
+      "epoch": "positions-dual-mkb-v1",
+      "profileHash": "92c88838eb6c3c0100ebae8d3dfa919af3f43d5cbaa593a3de2b9077cf89d4d8",
+      "guard": "CCM2MM6LAJMKLXNHW3THA7Z7IYHSS3I3JL5CEDCJKBTZKTQ2C73EDDFB",
+      "exitReceipts": [
+        {
+          "operation": "positions-dual-mkb-v1",
+          "hash": "46144d45752bc285d65bc215c5e454f1d08a80c625d97d4ac2302a836ac3cac2",
+          "ledger": 5419846
+        },
+        {
+          "operation": "positions-dual-mkb-v1-receipt-regression",
+          "hash": "2dc459e2d52863094331f6b57a0e03f923a8f7fbb44b5670909433918ac7c071",
+          "ledger": 5423203
+        }
+      ]
+    },
+    {
+      "vault": "CA7BC5WFIE4TEE7UATJQDWMLMO242B5S3GCVZOGXHYEDABXLZNKXBBWX",
+      "outputAsset": "CCECTMZ4PJIIHUVCUTGFVOBNJ5WA5JQSCTHJIQCXILMU2WKYWGFNJ45G",
+      "epoch": "positions-dual-mka-v1",
+      "profileHash": "24c9ae09590df80f59754482dda5938e7d78c455ec72ae2a5d4c9a4c439408b5",
+      "guard": "CA3664JODNPNR6XR4KYRVKG7EVNLOKQ4MTJYLK6C723N3KTHI2BCJD3C",
+      "exitReceipts": [
+        {
+          "operation": "positions-dual-mka-v1",
+          "hash": "bba8d34f5b87eb40927c454eaed5a98f2efc74803fa1b6e0fda840ed85de10b5",
+          "ledger": 5419832
+        }
+      ]
+    },
+    {
+      "vault": "CA7BC5WFIE4TEE7UATJQDWMLMO242B5S3GCVZOGXHYEDABXLZNKXBBWX",
+      "outputAsset": "CDARIATHAO4DTSGHZDQQQRH7HUO6O2DOOVOCVYIIL4DXVFG3GXN6VTDR",
+      "epoch": "integration-fixture-v1",
+      "profileHash": "34e6e0678f5f12715481a18137d811a7b4c58f65509de2bfeeeb284e1c2217ce",
+      "guard": "CA42L7LDVJMI2BXBNRURXF6K6MVCTBZGND6RP5NYFEGIGWR3HTLNTT74",
+      "exitReceipts": [
+        {
+          "operation": "integration-fixture-v1",
+          "hash": "c5ad506f98baddd9a8d38a450d06ddd7eaf28d9a2419cae6aefd2bbe28ea14f9",
+          "ledger": 5419821
+        }
+      ]
+    },
+    {
+      "vault": "CCBNJ4BD3TT6A3ZTUXT2IRGZ2ONUQ3KVQLGOTLF4W5DLCKDU7LUPEJIG",
+      "outputAsset": "CBNVWZ5GBPOEISLJDBIVZS5MQASTX3ZK773CGXYBB2KN42GY2YS3JL5W",
+      "epoch": "positions-mkout-mkb-v1",
+      "profileHash": "b9f19a9951f2274eeb6b6186e0c1f106d08fea438d35b0a010316e26ebabfc32",
+      "guard": "CCORYDAA7MPXZECNZUEKVSXLZX7JMF6JLSA5M2L76WIVGGDS3EADCICL",
+      "exitReceipts": [
+        {
+          "operation": "positions-mkout-mkb-v1",
+          "hash": "552f3bef35fafe3cbc67c820c3f6c87b846ae9f1be929bf3b54da171b7dfda9a",
+          "ledger": 5423261
+        }
+      ]
+    },
+    {
+      "vault": "CCBNJ4BD3TT6A3ZTUXT2IRGZ2ONUQ3KVQLGOTLF4W5DLCKDU7LUPEJIG",
+      "outputAsset": "CCECTMZ4PJIIHUVCUTGFVOBNJ5WA5JQSCTHJIQCXILMU2WKYWGFNJ45G",
+      "epoch": "positions-mkout-mka-v1",
+      "profileHash": "a385e2b68faa7eb3597da1fb3016176623ef1d903885c27f0fd8767ff823701d",
+      "guard": "CCOSL5LBPBPTLBIOEOWAXCI7B7XXV34XYUQ2OPVG5XOJ546ELCM2SAZ7",
+      "exitReceipts": [
+        {
+          "operation": "positions-mkout-mka-v1",
+          "hash": "ba32b9b8e79e4d727ef6433e788376420fa3b4aaaad0c1e99ed63c4eab6f9e62",
+          "ledger": 5423248
+        }
+      ]
+    },
+    {
+      "vault": "CCBNJ4BD3TT6A3ZTUXT2IRGZ2ONUQ3KVQLGOTLF4W5DLCKDU7LUPEJIG",
+      "outputAsset": "CDARIATHAO4DTSGHZDQQQRH7HUO6O2DOOVOCVYIIL4DXVFG3GXN6VTDR",
+      "epoch": "positions-mkout-mkout-v1",
+      "profileHash": "dff3dbe25d354c644ab2a81812e05ffb36df13a9b66f69d60084d32386525f91",
+      "guard": "CCDNRT3XSKOS2JXWYUKS6YOWI4J5XS6NYINCO6XCRUZZSQZKK3YX4I2M",
+      "exitReceipts": [
+        {
+          "operation": "positions-mkout-mkout-v1",
+          "hash": "f07a49c33eddff58fc86fc4087819675afd506edebf6fa073fa42130c6a7150d",
+          "ledger": 5423273
+        }
+      ]
+    }
+  ]
+}

@@ -1,8 +1,16 @@
 use mierkhat_guard::{AssetRoute, CodePin, Error, ExitIntent, GuardClient, Key, RouteProfile};
 use soroban_sdk::{
-    testutils::{storage::Temporary, Address as _, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{
+        storage::{Instance, Temporary},
+        Address as _,
+        Ledger,
+        MockAuth,
+        MockAuthInvoke,
+    },
     token, vec, Address, BytesN, Env, IntoVal, Map, String, Vec,
 };
+
+mod migrations;
 
 mod vault {
     soroban_sdk::contractimport!(file = "../artifacts/defindex_vault.wasm");
@@ -18,8 +26,130 @@ mod pair {
 }
 const GUARD: &[u8] = include_bytes!("../../target/wasm32v1-none/release/mierkhat_guard.wasm");
 
+// Rollback assertions compare a whole ledger snapshot. A bare
+// `assert_eq!(before, after)` failure prints every entry, which buries the one
+// entry that moved, so the rollback sites report the drift instead: which entry
+// type changed (an asset balance, contract storage, contract code) and how many
+// entries were checked, without echoing unrelated host state.
+fn entry_kind(key: &soroban_sdk::xdr::LedgerKey) -> &'static str {
+    match key {
+        soroban_sdk::xdr::LedgerKey::ContractData(data) => match &data.key {
+            soroban_sdk::xdr::ScVal::Vec(Some(values))
+                if values.len() == 2
+                    && matches!(
+                        values.iter().nth(1),
+                        Some(soroban_sdk::xdr::ScVal::Address(_))
+                    ) =>
+            {
+                "balance"
+            }
+            _ => "storage",
+        },
+        soroban_sdk::xdr::LedgerKey::ContractCode(_) => "code",
+        _ => "storage",
+    }
+}
+
+fn short(value: &str) -> std::string::String {
+    let limit = 64;
+    if value.chars().count() <= limit {
+        return value.to_string();
+    }
+    std::format!(
+        "{}...",
+        value.chars().take(limit).collect::<std::string::String>()
+    )
+}
+
+fn snapshot_entries(
+    snapshot: &soroban_sdk::testutils::Snapshot,
+) -> std::collections::BTreeMap<std::string::String, (std::string::String, &'static str)> {
+    let mut entries = std::collections::BTreeMap::new();
+    for (key, (entry, _ttl)) in snapshot.ledger.ledger_entries.iter() {
+        entries.insert(
+            std::format!("{:?}", key),
+            (std::format!("{:?}", entry.data), entry_kind(key)),
+        );
+    }
+    entries
+}
+
+/// Empty when the state before and after a rejected call is identical, otherwise
+/// one line per drifting entry plus the counts that were compared.
+fn rollback_report(
+    before: &soroban_sdk::testutils::Snapshot,
+    after: &soroban_sdk::testutils::Snapshot,
+    case: &str,
+) -> std::string::String {
+    let left = snapshot_entries(before);
+    let right = snapshot_entries(after);
+    let mut checked = [0u32; 3];
+    for (_, kind) in left.values() {
+        match *kind {
+            "balance" => checked[0] += 1,
+            "code" => checked[2] += 1,
+            _ => checked[1] += 1,
+        }
+    }
+    let mut keys: std::vec::Vec<&std::string::String> = left.keys().chain(right.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    let mut lines: std::vec::Vec<std::string::String> = std::vec::Vec::new();
+    for key in keys {
+        let was = left.get(key).map(|(value, _)| value);
+        let now = right.get(key).map(|(value, _)| value);
+        if was != now {
+            let kind = left
+                .get(key)
+                .or_else(|| right.get(key))
+                .map(|(_, kind)| *kind)
+                .unwrap_or("storage");
+            let show = |value: Option<&std::string::String>| match value {
+                Some(value) => short(value),
+                None => "absent".to_string(),
+            };
+            lines.push(std::format!(
+                "{kind}: {} {} -> {}",
+                short(key),
+                show(was),
+                show(now)
+            ));
+        }
+    }
+    if lines.is_empty() {
+        return std::string::String::new();
+    }
+    // Events are recorded in the host snapshot even when the call is rolled
+    // back, so they cannot be part of the restored-state assertion; say how many
+    // the rejected call emitted instead of comparing them.
+    let emitted = after.events.0.len().saturating_sub(before.events.0.len());
+    let events_note = if emitted == 0 {
+        std::string::String::new()
+    } else {
+        std::format!("\nnote: the rejected call emitted {emitted} events")
+    };
+    std::format!(
+        "rollback drift in {case}: {} of {} ledger entries differ\nchecked {} balance, {} storage and \
+         {} code entries{events_note}\n  {}",
+        lines.len(),
+        left.len().max(right.len()),
+        checked[0],
+        checked[1],
+        checked[2],
+        lines.join("\n  ")
+    )
+}
+
+macro_rules! assert_ledger_restored {
+    ($before:expr, $after:expr, $($arg:tt)*) => {{
+        let report = rollback_report(&$before, &$after, &std::format!($($arg)*));
+        assert!(report.is_empty(), "{}", report);
+    }};
+}
+
 struct Fixture {
     env: Env,
+    case: FixtureCase,
     owner: Address,
     assets: Vec<Address>,
     settlement: Address,
@@ -27,6 +157,7 @@ struct Fixture {
     guard: Address,
     profile: RouteProfile,
     intent: ExitIntent,
+    guard_deployment_setup_resources_debug: std::string::String,
 }
 fn pin(env: &Env, address: &Address, wasm: &[u8]) -> CodePin {
     CodePin {
@@ -37,7 +168,12 @@ fn pin(env: &Env, address: &Address, wasm: &[u8]) -> CodePin {
             .into(),
     }
 }
-fn fixture(settlement_underlying: bool, one_asset: bool) -> Fixture {
+fn fixture(case: FixtureCase) -> Fixture {
+    let (settlement_underlying, one_asset) = match case {
+        FixtureCase::TwoAssetsWithSeparateSettlement => (false, false),
+        FixtureCase::TwoAssetsWithSettlementUnderlying => (true, false),
+        FixtureCase::OneAssetWithSeparateSettlement => (false, true),
+    };
     let env = Env::new_with_config(soroban_sdk::testutils::EnvTestConfig {
         capture_snapshot_at_drop: false,
         ..Default::default()
@@ -165,6 +301,8 @@ fn fixture(settlement_underlying: bool, one_asset: bool) -> Fixture {
         max_ledgers: 64,
     };
     let guard = env.register(GUARD, (profile.clone(),));
+    let guard_deployment_setup_resources_debug =
+        std::format!("{:?}", env.cost_estimate().resources());
     let min_withdraw = assets.iter().map(|_| 1i128).collect::<std::vec::Vec<_>>();
     let min_swap = assets
         .iter()
@@ -189,6 +327,7 @@ fn fixture(settlement_underlying: bool, one_asset: bool) -> Fixture {
     env.mock_auths(&[]);
     Fixture {
         env,
+        case,
         owner,
         assets,
         settlement: out,
@@ -196,6 +335,7 @@ fn fixture(settlement_underlying: bool, one_asset: bool) -> Fixture {
         guard,
         profile,
         intent,
+        guard_deployment_setup_resources_debug,
     }
 }
 fn authorize(f: &Fixture, i: &ExitIntent) {
@@ -216,8 +356,12 @@ fn authorize(f: &Fixture, i: &ExitIntent) {
 }
 #[test]
 fn composed_real_wasm_preserves_balances_and_authorization() {
-    for (settlement, one) in [(false, false), (true, false), (false, true)] {
-        let f = fixture(settlement, one);
+    for case in [
+        FixtureCase::TwoAssetsWithSeparateSettlement,
+        FixtureCase::TwoAssetsWithSettlementUnderlying,
+        FixtureCase::OneAssetWithSeparateSettlement,
+    ] {
+        let f = fixture(case);
         authorize(&f, &f.intent);
         let s0 = token::Client::new(&f.env, &f.vault).balance(&f.owner);
         let out0 = token::Client::new(&f.env, &f.settlement).balance(&f.owner);
@@ -229,6 +373,10 @@ fn composed_real_wasm_preserves_balances_and_authorization() {
         let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
         assert_eq!(receipt.shares_spent, f.intent.shares);
         assert!(receipt.received > 0);
+        assert_eq!(receipt.withdrawn.len(), f.assets.len());
+        assert_eq!(receipt.swapped_out.len(), f.assets.len());
+        assert_eq!(receipt.ledger, f.env.ledger().sequence());
+        assert_eq!(receipt.timestamp, f.env.ledger().timestamp());
         assert_eq!(
             token::Client::new(&f.env, &f.vault).balance(&f.owner),
             s0 - f.intent.shares
@@ -253,20 +401,69 @@ fn composed_real_wasm_preserves_balances_and_authorization() {
         });
     }
 }
+
+#[test]
+fn extend_life_refreshes_only_instance_storage() {
+    let f = fixture(false, false);
+    let client = GuardClient::new(&f.env, &f.guard);
+    let profile = client.profile();
+    let profile_hash = client.profile_hash();
+
+    let instance_ttl = f
+        .env
+        .as_contract(&f.guard, || f.env.storage().instance().get_ttl());
+    assert!(instance_ttl > 1);
+    f.env
+        .ledger()
+        .with_mut(|ledger| ledger.sequence_number += instance_ttl - 2);
+    let instance_ttl_before = f
+        .env
+        .as_contract(&f.guard, || f.env.storage().instance().get_ttl());
+
+    let unrelated = Key::Used(f.owner.clone(), BytesN::from_array(&f.env, &[8; 32]));
+    f.env.as_contract(&f.guard, || {
+        f.env.storage().temporary().set(&unrelated, &true);
+    });
+    let unrelated_ttl = f
+        .env
+        .as_contract(&f.guard, || f.env.storage().temporary().get_ttl(&unrelated));
+
+    for _ in 0..3 {
+        client.extend_life();
+        let instance_ttl_after = f
+            .env
+            .as_contract(&f.guard, || f.env.storage().instance().get_ttl());
+        assert!(instance_ttl_after > instance_ttl_before);
+        assert_eq!(client.profile(), profile);
+        assert_eq!(client.profile_hash(), profile_hash);
+        f.env.as_contract(&f.guard, || {
+            assert_eq!(f.env.storage().temporary().get(&unrelated), Some(true));
+            assert_eq!(
+                f.env.storage().temporary().get_ttl(&unrelated),
+                unrelated_ttl
+            );
+        });
+    }
+}
+
 #[test]
 fn final_minimum_rolls_back_every_ledger_entry_after_both_swaps() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut i = f.intent.clone();
     i.min_receive = 100_000_000_000;
     authorize(&f, &i);
-    let before = f.env.to_snapshot().ledger;
+    let before = f.env.to_snapshot();
     assert_eq!(
         GuardClient::new(&f.env, &f.guard).try_execute_exit(&i),
         Err(Ok(soroban_sdk::Error::from_contract_error(
             Error::OutcomeBelowMinimum as u32
         )))
     );
-    assert_eq!(before, f.env.to_snapshot().ledger);
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "final_minimum_rolls_back_every_ledger_entry_after_both_swaps"
+    );
     // Marker also rolled back: same intent succeeds with reviewed attainable bounds.
     authorize(&f, &f.intent);
     GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
@@ -274,15 +471,19 @@ fn final_minimum_rolls_back_every_ledger_entry_after_both_swaps() {
 #[test]
 fn missing_root_authority_fails_without_ledger_changes() {
     let f = fixture(false, false);
-    let before = f.env.to_snapshot().ledger;
+    let before = f.env.to_snapshot();
     assert!(GuardClient::new(&f.env, &f.guard)
         .try_execute_exit(&f.intent)
         .is_err());
-    assert_eq!(before, f.env.to_snapshot().ledger);
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "missing_root_authority_fails_without_ledger_changes"
+    );
 }
 #[test]
 fn replay_deadlines_vectors_and_donations() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     // Setup donations explicitly under owner transfer auth; never used during guard execution.
     for a in f
         .assets
@@ -339,7 +540,7 @@ fn replay_deadlines_vectors_and_donations() {
 
 #[test]
 fn signed_field_mutations_reject_and_do_not_write() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut cases = std::vec::Vec::new();
     let mut i = f.intent.clone();
     i.network_id = BytesN::from_array(&f.env, &[99; 32]);
@@ -373,11 +574,15 @@ fn signed_field_mutations_reject_and_do_not_write() {
     cases.push(i);
     for i in cases {
         authorize(&f, &i);
-        let before = f.env.to_snapshot().ledger;
+        let before = f.env.to_snapshot();
         assert!(GuardClient::new(&f.env, &f.guard)
             .try_execute_exit(&i)
             .is_err());
-        assert_eq!(before, f.env.to_snapshot().ledger);
+        assert_ledger_restored!(
+            before,
+            f.env.to_snapshot(),
+            "signed_field_mutations_reject_and_do_not_write"
+        );
     }
     // R03: owner authorization over only the share transfer cannot authorize root execution.
     token::Client::new(&f.env, &f.vault).mock_auths(&[MockAuth {
@@ -395,15 +600,19 @@ fn signed_field_mutations_reject_and_do_not_write() {
 }
 #[test]
 fn second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut i = f.intent.clone();
     i.min_swap = vec![&f.env, 1i128, i128::MAX];
     authorize(&f, &i);
-    let before = f.env.to_snapshot().ledger;
+    let before = f.env.to_snapshot();
     assert!(GuardClient::new(&f.env, &f.guard)
         .try_execute_exit(&i)
         .is_err());
-    assert_eq!(before, f.env.to_snapshot().ledger);
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum"
+    );
     let a = &f.settlement;
     token::Client::new(&f.env, a)
         .mock_auths(&[MockAuth {
@@ -419,36 +628,117 @@ fn second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum() {
     let mut i = f.intent.clone();
     i.min_receive = 5_000_000_000;
     authorize(&f, &i);
-    let before = f.env.to_snapshot().ledger;
+    let before = f.env.to_snapshot();
     assert_eq!(
         GuardClient::new(&f.env, &f.guard).try_execute_exit(&i),
         Err(Ok(soroban_sdk::Error::from_contract_error(
             Error::OutcomeBelowMinimum as u32
         )))
     );
-    assert_eq!(before, f.env.to_snapshot().ledger);
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum"
+    );
 }
 #[test]
 fn runtime_code_pin_change_rejects_before_spending() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let hash = f.env.deployer().upload_contract_wasm(router::WASM);
     f.env.as_contract(&f.vault, || {
         f.env.deployer().update_current_contract_wasm(hash)
     });
     authorize(&f, &f.intent);
-    let before = f.env.to_snapshot().ledger;
+    let before = f.env.to_snapshot();
     assert_eq!(
         GuardClient::new(&f.env, &f.guard).try_execute_exit(&f.intent),
         Err(Ok(soroban_sdk::Error::from_contract_error(
             Error::DependencyChanged as u32
         )))
     );
-    assert_eq!(before, f.env.to_snapshot().ledger);
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "runtime_code_pin_change_rejects_before_spending"
+    );
 }
+/// Metadata that says which generator, toolchain and scope produced a host observation.
+fn provenance(env: &Env, route_assets: u32) -> std::string::String {
+    let rustc = std::process::Command::new("rustc")
+        .arg("--version")
+        .output()
+        .expect("rustc --version")
+        .stdout;
+    let rustc = std::string::String::from_utf8(rustc).unwrap();
+    let rustc = rustc.split_whitespace().nth(1).expect("rustc version");
+    let soroban_sdk = include_str!("../../Cargo.lock")
+        .split("[[package]]")
+        .find(|package| package.lines().any(|line| line == "name = \"soroban-sdk\""))
+        .and_then(|package| {
+            package
+                .lines()
+                .find_map(|line| line.strip_prefix("version = "))
+        })
+        .expect("soroban-sdk version in Cargo.lock")
+        .trim_matches('"');
+    let guard: std::string::String = env
+        .crypto()
+        .sha256(&soroban_sdk::Bytes::from_slice(env, GUARD))
+        .to_array()
+        .iter()
+        .map(|b| std::format!("{b:02x}"))
+        .collect();
+    std::format!(
+        r#"{{
+    "schema": 1,
+    "generator": "fixtures/src/tests.rs::cross_language_vectors_and_host_resource_observation",
+    "toolchain": {{ "rustc": "{rustc}", "soroban_sdk": "{soroban_sdk}" }},
+    "fixture_scope": {{
+      "execution": "soroban host with mocked owner authorization",
+      "signed_ledger_transaction": false,
+      "route_assets": {route_assets},
+      "guard_wasm_sha256": "{guard}"
+    }}
+  }}"#
+    )
+}
+#[test]
+fn host_exit_resource_benchmark_one_and_two_asset_routes() {
+    let mut scenarios = std::vec::Vec::new();
+    for (asset_count, one_asset) in [(1usize, true), (2, false)] {
+        let f = fixture(false, one_asset);
+
+        authorize(&f, &f.intent);
+        f.env.cost_estimate().budget().reset_unlimited();
+        let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
+        assert_eq!(receipt.withdrawn.len(), asset_count as u32);
+        assert_eq!(receipt.swapped_out.len(), asset_count as u32);
+        assert!(receipt.swapped_out.iter().all(|amount| amount > 0));
+        let exit_resources = std::format!("{:?}", f.env.cost_estimate().resources());
+        scenarios.push(std::format!(
+            "    {{\n      \"asset_count\": {},\n      \"swap_count\": {},\n      \"deployment_and_setup_resources_debug\": \"{}\",\n      \"exit_invocation_resources_debug\": \"{}\"\n    }}",
+            asset_count,
+            receipt.swapped_out.len(),
+            f.guard_deployment_setup_resources_debug
+                .replace('\\', "\\\\")
+                .replace('"', "\\\""),
+            exit_resources.replace('\\', "\\\\").replace('"', "\\\""),
+        ));
+    }
+
+    let output = std::format!(
+        "{{\n  \"kind\": \"host-only exit benchmark; not a signed ledger transaction or evidence about the currently deployed executable\",\n  \"measurement_method\": \"capture fixture deployment/setup resources, reset the host budget, then capture execute_exit resources\",\n  \"scenarios\": [\n{}\n  ]\n}}\n",
+        scenarios.join(",\n")
+    );
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    std::fs::create_dir_all(root.join(".tooling")).unwrap();
+    std::fs::write(root.join(".tooling/host-exit-benchmark.json"), output).unwrap();
+}
+
 #[test]
 fn cross_language_vectors_and_host_resource_observation() {
     use soroban_sdk::xdr::ToXdr;
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     authorize(&f, &f.intent);
     let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
     let resources = f.env.cost_estimate().resources();
@@ -458,8 +748,9 @@ fn cross_language_vectors_and_host_resource_observation() {
     let profile = hex(f.profile.to_xdr(&f.env));
     let intent = hex(f.intent.to_xdr(&f.env));
     let receipt = hex(receipt.to_xdr(&f.env));
+    let provenance = provenance(&f.env, f.profile.assets.len());
     let regenerate = std::env::var("MIERKHAT_REGENERATE_HOST_FIXTURE").as_deref() == Ok("1");
-    let output=std::format!("{{\n  \"kind\": \"strict owner mock host fixture, not a signed ledger transaction\",\n  \"profile_xdr_hex\": \"{}\",\n  \"intent_xdr_hex\": \"{}\",\n  \"receipt_xdr_hex\": \"{}\",\n  \"resources_debug\": \"{:?}\"\n}}\n",profile,intent,receipt,resources);
+    let output=std::format!("{{\n  \"kind\": \"strict owner mock host fixture, not a signed ledger transaction\",\n  \"profile_xdr_hex\": \"{}\",\n  \"intent_xdr_hex\": \"{}\",\n  \"receipt_xdr_hex\": \"{}\",\n  \"resources_debug\": \"{:?}\",\n  \"provenance\": {}\n}}\n",profile,intent,receipt,resources,provenance);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let path = if regenerate {
         root.join("evidence/host-fixture.json")
@@ -472,7 +763,7 @@ fn cross_language_vectors_and_host_resource_observation() {
 
 #[test]
 fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut i = f.intent.clone();
     i.valid_before_ledger = 101;
     i.valid_before_time = 1001;
@@ -491,7 +782,7 @@ fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
             Error::Expired as u32
         )))
     );
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut i = f.intent.clone();
     i.valid_before_time = 1000;
     assert_eq!(
@@ -540,7 +831,7 @@ impl AuthorizationProbe {
 }
 #[test]
 fn nested_transfer_authorization_rejects_wrong_amount_and_token() {
-    let f = fixture(false, false);
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let probe = f.env.register(AuthorizationProbe, ());
     let input = f.assets.get(0).unwrap();
     let pair = f
@@ -569,7 +860,7 @@ fn nested_transfer_authorization_rejects_wrong_amount_and_token() {
         (999_999i128, input.clone()),
         (1_000_000, f.settlement.clone()),
     ] {
-        let before = f.env.to_snapshot().ledger;
+        let before = f.env.to_snapshot();
         assert!(client
             .try_run(
                 &f.profile.router.address,
@@ -581,7 +872,11 @@ fn nested_transfer_authorization_rejects_wrong_amount_and_token() {
                 &token
             )
             .is_err());
-        assert_eq!(before, f.env.to_snapshot().ledger);
+        assert_ledger_restored!(
+            before,
+            f.env.to_snapshot(),
+            "nested_transfer_authorization_rejects_wrong_amount_and_token"
+        );
     }
     client.run(
         &f.profile.router.address,
@@ -612,7 +907,7 @@ enum RouterFixtureKey {
 #[test]
 fn vault_configuration_mutations_reject_before_spending_and_preserve_all_state() {
     for case in 0..6 {
-        let f = fixture(false, false);
+        let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
         let mut assets = vault::Client::new(&f.env, &f.vault).get_assets();
         let mut first = assets.get(0).unwrap();
         f.env.as_contract(&f.vault, || match case {
@@ -662,7 +957,7 @@ fn vault_configuration_mutations_reject_before_spending_and_preserve_all_state()
             }
         });
         authorize(&f, &f.intent);
-        let before = f.env.to_snapshot().ledger;
+        let before = f.env.to_snapshot();
         assert_eq!(
             GuardClient::new(&f.env, &f.guard).try_execute_exit(&f.intent),
             Err(Ok(soroban_sdk::Error::from_contract_error(
@@ -670,18 +965,14 @@ fn vault_configuration_mutations_reject_before_spending_and_preserve_all_state()
             ))),
             "configuration case {case}",
         );
-        assert_eq!(
-            before,
-            f.env.to_snapshot().ledger,
-            "configuration case {case}"
-        );
+        assert_ledger_restored!(before, f.env.to_snapshot(), "configuration case {case}");
     }
 }
 
 #[test]
 fn router_factory_and_each_executable_pin_change_rejects_before_spending() {
     for case in 0..5 {
-        let f = fixture(false, false);
+        let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
         if case == 0 {
             f.env.as_contract(&f.profile.router.address, || {
                 f.env
@@ -710,7 +1001,7 @@ fn router_factory_and_each_executable_pin_change_rejects_before_spending() {
             });
         }
         authorize(&f, &f.intent);
-        let before = f.env.to_snapshot().ledger;
+        let before = f.env.to_snapshot();
         assert_eq!(
             GuardClient::new(&f.env, &f.guard).try_execute_exit(&f.intent),
             Err(Ok(soroban_sdk::Error::from_contract_error(
@@ -718,14 +1009,14 @@ fn router_factory_and_each_executable_pin_change_rejects_before_spending() {
             ))),
             "dependency case {case}",
         );
-        assert_eq!(before, f.env.to_snapshot().ledger, "dependency case {case}");
+        assert_ledger_restored!(before, f.env.to_snapshot(), "dependency case {case}");
     }
 }
 
 #[test]
 fn corrupted_pair_asset_state_rolls_back_all_touched_state() {
     for token_key in [0u32, 1u32] {
-        let f = fixture(false, false);
+        let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
         let address = f
             .profile
             .assets
@@ -744,15 +1035,11 @@ fn corrupted_pair_asset_state_rolls_back_all_touched_state() {
             f.env.storage().instance().set(&token_key, &unrelated)
         });
         authorize(&f, &f.intent);
-        let before = f.env.to_snapshot().ledger;
+        let before = f.env.to_snapshot();
         assert!(GuardClient::new(&f.env, &f.guard)
             .try_execute_exit(&f.intent)
             .is_err());
-        assert_eq!(
-            before,
-            f.env.to_snapshot().ledger,
-            "pair token key {token_key}"
-        );
+        assert_ledger_restored!(before, f.env.to_snapshot(), "pair token key {token_key}");
     }
 }
 
@@ -773,3 +1060,63 @@ fn scenario_coverage() {
 }
 
 mod migrations;
+
+#[test]
+fn rollback_report_names_the_drifting_entry_type() {
+    let f = fixture(false, false);
+    f.env.mock_all_auths();
+    let clean = f.env.to_snapshot();
+    assert_eq!(rollback_report(&clean, &f.env.to_snapshot(), "clean"), "");
+
+    // A moved asset balance reports as a balance entry, and the report stays
+    // one line even though the ledger holds many unrelated entries.
+    token::StellarAssetClient::new(&f.env, &f.settlement).mint(&f.owner, &7);
+    let report = rollback_report(&clean, &f.env.to_snapshot(), "balance case");
+    assert!(
+        report.starts_with("rollback drift in balance case: 2 of"),
+        "{report}"
+    );
+    assert_eq!(report.matches("\n  balance: ").count(), 1, "{report}");
+    assert!(
+        report.contains("note: the rejected call emitted 1 events"),
+        "{report}"
+    );
+    assert!(!report.contains("\n  code: "), "{report}");
+    assert!(
+        report.contains("checked 15 balance, 30 storage and 5 code entries"),
+        "{report}"
+    );
+
+    // Contract storage written after the snapshot reports as storage.
+    let before_storage = f.env.to_snapshot();
+    f.env.as_contract(&f.guard, || {
+        f.env
+            .storage()
+            .persistent()
+            .set(&soroban_sdk::Symbol::new(&f.env, "probe"), &1i128)
+    });
+    let report = rollback_report(&before_storage, &f.env.to_snapshot(), "storage case");
+    assert!(
+        report.starts_with("rollback drift in storage case: 1 of"),
+        "{report}"
+    );
+    assert!(report.contains("\n  storage: "), "{report}");
+    assert!(!report.contains("\n  balance: "), "{report}");
+
+    // An event published after the snapshot reports through the event count,
+    // separately from the ledger entries.
+    let before_event = f.env.to_snapshot();
+    f.env
+        .events()
+        .publish((soroban_sdk::Symbol::new(&f.env, "probe"),), 1i128);
+    let report = rollback_report(&before_event, &f.env.to_snapshot(), "event case");
+    assert_eq!(
+        report, "",
+        "an emitted event is not ledger drift, so the entry comparison stays empty: {report}"
+    );
+    assert_eq!(
+        f.env.to_snapshot().events.0.len(),
+        before_event.events.0.len() + 1,
+        "the host keeps the event in the snapshot even though nothing moved"
+    );
+}
