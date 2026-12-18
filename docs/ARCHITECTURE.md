@@ -95,6 +95,51 @@ let a reader rebuild the exact arguments and deployment. A simulation result, an
 `exit_v1` event seen without the transaction committing, or a receipt from
 another guard instance proves nothing.
 
+### Receipt amount units and array order
+
+Receipt amounts are raw integer token units, not decimal-normalized values.
+Format each amount with the decimals of the token named below; the guard does
+not rescale between tokens. Both receipt vectors use the immutable
+`profile.assets` order, including when those assets have different decimals:
+index `i` always refers to `profile.assets[i]`. Intent vectors
+`min_withdraw` and `min_swap` use that same order.
+
+| Receipt field | Unit |
+| --- | --- |
+| `shares_spent` | Raw units of the vault share token; it is the signed `intent.shares`. |
+| `withdrawn[i]` | Raw units of `profile.assets[i]`; the vault-reported amount is checked against the measured balance delta and `min_withdraw[i]`. |
+| `swapped_out[i]` | Raw units of the settlement token received by swapping `profile.assets[i]`. It is `0` when that profile asset is already the settlement token and no swap is made. |
+| `received` | Raw units of the settlement token: the guard's settlement balance increase during the exit, before transferring that delta to the owner. It includes direct settlement withdrawn when settlement is itself a profile asset, as well as swap outputs. |
+
+For a reproducible real receipt, `evidence/testnet-fixture.json` records profile
+order `[MKA, MKB]`, `MKOUT` settlement, and 7 decimals for each token, including
+the shares. The successful receipt in `evidence/testnet-journey.json` reports
+`sharesSpent: 500000000` (50 share tokens),
+`withdrawn: [250000000, 250000000]` (25 MKA, then 25 MKB),
+`swappedOut: [243744548, 243744548]` (24.3744548 MKOUT from MKA, then the same
+from MKB), and `received: 487489096` (48.7489096 MKOUT). The fixture test
+`composed_real_wasm_preserves_balances_and_authorization` exercises the same
+receipt fields, verifies the vector lengths match the profile asset count, and
+checks the owner's settlement balance increases by exactly `received`; the
+executable builds `withdrawn` and `swapped_out` by iterating the profile assets
+in order.
+
+For a different-decimal illustration, suppose the profile order is
+`[ASSET6, ASSET9]`, the share token has 7 decimals, and settlement has 8.
+`shares_spent: 12345678` means 1.2345678 shares;
+`withdrawn: [1234567, 123456789]` means 1.234567 ASSET6 followed by
+0.123456789 ASSET9; `swapped_out: [987654321, 1234567890]` means
+9.87654321 settlement from ASSET6 followed by 12.34567890 settlement from
+ASSET9; and `received: 2222222211` means 22.22222211 settlement. The vector
+positions do not change to sort or group amounts by decimal precision.
+
+The testnet record also reports an actual network fee of 55,724 stroops, and
+the source account sequence increases by one across the successful exit. Neither
+is a receipt amount or part of the guard's balance-delta guarantee. As described
+above, a failed transaction likewise does not refund its network fee or restore
+its source sequence number, even though its contract state and token movements
+roll back.
+
 ### What rollback does not cover
 
 Rollback restores contract storage, the balances the guard touched and the
