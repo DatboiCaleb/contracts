@@ -1200,6 +1200,119 @@ fn corrupted_pair_asset_state_rolls_back_all_touched_state() {
     }
 }
 
+/// Issue #35. Matching constructor and execution network identity.
+///
+/// The pinned-network case constructs a guard whose profile network id equals
+/// the host ledger network id, executes a valid exit and records the receipt
+/// and owner balances. Two wrong-network host cases reject with `WrongDomain`:
+/// a constructor whose profile network differs from the host, and an execution
+/// after the host network id changes. Both leave balances and the ledger
+/// snapshot unchanged.
+///
+/// Host coverage only: the compiled guard and upstream WASM in a controlled
+/// Soroban host, not evidence about the currently deployed executable.
+#[test]
+fn constructor_and_execution_network_identity() {
+    const WRONG_NETWORK: [u8; 32] = [99; 32];
+
+    fn balances(f: &Fixture) -> std::vec::Vec<i128> {
+        let mut tokens = f.assets.clone();
+        tokens.push_back(f.settlement.clone());
+        tokens.push_back(f.vault.clone());
+        let holders = [f.owner.clone(), f.guard.clone(), f.vault.clone()];
+        let mut out = std::vec::Vec::new();
+        for token in tokens.iter() {
+            for holder in holders.iter() {
+                out.push(token::Client::new(&f.env, &token).balance(holder));
+            }
+        }
+        out
+    }
+
+    // Wrong-network constructor: the profile network differs from the host.
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    let mut wrong_profile = f.profile.clone();
+    wrong_profile.network_id = BytesN::from_array(&f.env, &WRONG_NETWORK);
+    assert_ne!(wrong_profile.network_id, f.env.ledger().network_id());
+    let before_balances = balances(&f);
+    let before = f.env.to_snapshot();
+    let constructor_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        f.env.register(GUARD, (wrong_profile,));
+    }));
+    assert!(
+        constructor_result.is_err(),
+        "wrong-network constructor must reject"
+    );
+    assert_ledger_restored!(before, f.env.to_snapshot(), "wrong-network constructor");
+    assert_eq!(
+        balances(&f),
+        before_balances,
+        "wrong-network constructor must not move balances"
+    );
+
+    // Wrong-network execution: the host network id changes after construction.
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    f.env.ledger().set_network_id(WRONG_NETWORK);
+    assert_ne!(f.profile.network_id, f.env.ledger().network_id());
+    assert_eq!(f.intent.network_id, f.profile.network_id);
+    authorize(&f, &f.intent);
+    let before_balances = balances(&f);
+    let before = f.env.to_snapshot();
+    assert_eq!(
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(&f.intent),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            Error::WrongDomain as u32
+        ))),
+        "wrong-network execution must return WrongDomain"
+    );
+    assert_ledger_restored!(before, f.env.to_snapshot(), "wrong-network execution");
+    assert_eq!(
+        balances(&f),
+        before_balances,
+        "wrong-network execution must not move balances"
+    );
+
+    // Pinned-network case: constructor and execution match the host network id.
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    let network = f.env.ledger().network_id();
+    assert_eq!(f.profile.network_id, network);
+    assert_eq!(
+        GuardClient::new(&f.env, &f.guard).profile().network_id,
+        network
+    );
+    let owner_shares = token::Client::new(&f.env, &f.vault).balance(&f.owner);
+    let owner_settlement = token::Client::new(&f.env, &f.settlement).balance(&f.owner);
+    let owner_assets = f
+        .assets
+        .iter()
+        .map(|a| token::Client::new(&f.env, &a).balance(&f.owner))
+        .collect::<std::vec::Vec<_>>();
+    authorize(&f, &f.intent);
+    let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&f.intent);
+    assert_eq!(receipt.shares_spent, f.intent.shares);
+    assert!(receipt.received > 0);
+    assert_eq!(receipt.withdrawn.len(), f.assets.len());
+    assert_eq!(receipt.swapped_out.len(), f.assets.len());
+    assert_eq!(
+        token::Client::new(&f.env, &f.vault).balance(&f.owner),
+        owner_shares - f.intent.shares
+    );
+    assert_eq!(
+        token::Client::new(&f.env, &f.settlement).balance(&f.owner),
+        owner_settlement + receipt.received
+    );
+    for (n, a) in f.assets.iter().enumerate() {
+        assert_eq!(token::Client::new(&f.env, &a).balance(&f.guard), 0);
+        if a != f.settlement {
+            assert_eq!(
+                token::Client::new(&f.env, &a).balance(&f.owner),
+                owner_assets[n],
+                "unchanged non-settlement balance for asset {n}"
+            );
+        }
+    }
+}
+
 // Machine-readable real-WASM scenario coverage for exit, migration and rollback families.
 // Generator: fixtures/src/tests.rs::scenario_coverage
 // Execution: soroban host with mocked owner authorization
