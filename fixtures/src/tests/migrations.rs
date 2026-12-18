@@ -739,6 +739,135 @@ fn malformed_deposit_vectors_and_wrong_recipient_roll_back() {
     }
 }
 
+fn hex32(value: &BytesN<32>) -> std::string::String {
+    value
+        .to_array()
+        .iter()
+        .map(|b| std::format!("{b:02x}"))
+        .collect()
+}
+fn json_escape(value: &str) -> std::string::String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[test]
+fn host_two_fresh_partial_migration_resource_benchmark() {
+    let (f, destination, guard, draft) = setup(true);
+    let e = &f.env;
+    let tracked = tracked_tokens(&f, &destination);
+    let profile = MigrationClient::new(e, &guard).profile();
+    let deposit_assets: std::vec::Vec<Address> = profile
+        .destination_assets
+        .iter()
+        .map(|route| route.asset)
+        .collect();
+    let baseline = fixture_state(&f, &destination, &guard);
+    let mut moves = std::vec::Vec::new();
+
+    for move_index in 0..2u8 {
+        let before_move = fixture_state(&f, &destination, &guard);
+        let destination_before: std::vec::Vec<i128> = deposit_assets
+            .iter()
+            .map(|asset| token::Client::new(e, asset).balance(&destination))
+            .collect();
+        let mut intent = draft.clone();
+        intent.exit.intent_id = BytesN::from_array(e, &[7 + move_index; 32]);
+        auth(&f, &guard, &intent);
+
+        // Exclude fixture setup, auth setup, balance reads and assertions from this sample.
+        e.cost_estimate().budget().reset_unlimited();
+        let receipt = MigrationClient::new(e, &guard).execute_migration(&intent);
+        let invocation_resources = std::format!("{:?}", e.cost_estimate().resources());
+        assert!(invocation_resources.starts_with("InvocationResources"));
+
+        assert_eq!(receipt.intent_id, intent.exit.intent_id);
+        assert_eq!(receipt.owner, f.owner);
+        assert_eq!(receipt.destination, destination);
+        assert_eq!(receipt.shares_spent, intent.exit.shares);
+        assert!(receipt.destination_shares > 0);
+        assert_eq!(receipt.withdrawn.len(), intent.exit.min_withdraw.len());
+        assert_eq!(receipt.swapped_out.len(), intent.exit.min_swap.len());
+        assert_eq!(receipt.converted.len(), intent.convert_inputs.len());
+        assert_eq!(receipt.deposited.len(), deposit_assets.len() as u32);
+        assert_eq!(receipt.refund_assets.len(), tracked.len() as u32);
+
+        let after_move = fixture_state(&f, &destination, &guard);
+        assert_eq!(
+            after_move.source_shares,
+            before_move.source_shares - intent.exit.shares
+        );
+        assert_eq!(
+            after_move.destination_shares,
+            before_move.destination_shares + receipt.destination_shares
+        );
+        assert_eq!(after_move.guard_assets, before_move.guard_assets);
+        for (i, asset) in tracked.iter().enumerate() {
+            let index = receipt.refund_assets.first_index_of(asset).unwrap();
+            let refund = receipt.refunds.get(index).unwrap();
+            assert!(refund >= 0);
+            assert_eq!(after_move.owner_assets[i], before_move.owner_assets[i] + refund);
+        }
+        for (i, asset) in deposit_assets.iter().enumerate() {
+            let deposited = receipt.deposited.get(i as u32).unwrap();
+            assert!(deposited > 0);
+            assert_eq!(
+                token::Client::new(e, asset).balance(&destination),
+                destination_before[i] + deposited
+            );
+        }
+
+        moves.push(std::format!(
+            "    {{\n      \"move\": {},\n      \"intent_id\": \"{}\",\n      \"committed_receipt\": {{\n        \"shares_spent\": {},\n        \"received\": {},\n        \"destination_shares\": {},\n        \"withdrawn_debug\": \"{}\",\n        \"swapped_out_debug\": \"{}\",\n        \"deposited_debug\": \"{}\",\n        \"converted_debug\": \"{}\",\n        \"refunds_debug\": \"{}\"\n      }},\n      \"invocation_resources_debug\": \"{}\"\n    }}",
+            move_index as u32 + 1,
+            hex32(&intent.exit.intent_id),
+            receipt.shares_spent,
+            receipt.received,
+            receipt.destination_shares,
+            json_escape(&std::format!("{:?}", receipt.withdrawn)),
+            json_escape(&std::format!("{:?}", receipt.swapped_out)),
+            json_escape(&std::format!("{:?}", receipt.deposited)),
+            json_escape(&std::format!("{:?}", receipt.converted)),
+            json_escape(&std::format!("{:?}", receipt.refunds)),
+            json_escape(&invocation_resources),
+        ));
+    }
+
+    let after_two_successes = fixture_state(&f, &destination, &guard);
+    assert!(after_two_successes.source_shares > 0);
+
+    // Keep the rejected move and its rollback evidence separate from both samples.
+    let mut rejected = draft.clone();
+    rejected.exit.intent_id = BytesN::from_array(e, &[9; 32]);
+    rejected.min_destination_shares = 100_000_000_000_000;
+    auth(&f, &guard, &rejected);
+    let before_rejection = fixture_state(&f, &destination, &guard);
+    let ledger_before_rejection = e.to_snapshot().ledger;
+    let events_before_rejection = migration_event_count(&f, &guard);
+    assert_eq!(before_rejection, after_two_successes);
+    assert_eq!(
+        MigrationClient::new(e, &guard).try_execute_migration(&rejected),
+        Err(Ok(soroban_sdk::Error::from_contract_error(1012)))
+    );
+    assert_eq!(ledger_before_rejection, e.to_snapshot().ledger);
+    assert_eq!(before_rejection, fixture_state(&f, &destination, &guard));
+    assert!(!intent_reserved(&f, &guard, &rejected));
+    assert_eq!(events_before_rejection, migration_event_count(&f, &guard));
+
+    let output = std::format!(
+        "{{\n  \"kind\": \"host-only migration benchmark; not a signed ledger transaction or evidence about the currently deployed executable\",\n  \"measurement_method\": \"one fresh deterministic fixture; reset the host budget immediately before each execute_migration call and capture invocation resources immediately after, so setup, baseline reads and assertions are outside both samples\",\n  \"baseline\": {{\n    \"source_shares\": {},\n    \"destination_shares\": {},\n    \"owner_assets_debug\": \"{}\",\n    \"guard_assets_debug\": \"{}\"\n  }},\n  \"moves\": [\n{}\n  ],\n  \"rejected\": {{\n    \"error_code\": 1012,\n    \"intent_id\": \"{}\",\n    \"rollback_preserved\": true,\n    \"baseline_source_shares\": {}\n  }}\n}}\n",
+        baseline.source_shares,
+        baseline.destination_shares,
+        json_escape(&std::format!("{:?}", baseline.owner_assets)),
+        json_escape(&std::format!("{:?}", baseline.guard_assets)),
+        moves.join(",\n"),
+        hex32(&rejected.exit.intent_id),
+        before_rejection.source_shares,
+    );
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    std::fs::create_dir_all(root.join(".tooling")).unwrap();
+    std::fs::write(root.join(".tooling/host-migration-benchmark.json"), output).unwrap();
+}
+
 #[test]
 fn second_destination_asset_limits_deposit_and_refunds_the_rest() {
     let (f, destination, guard, mut draft) = setup(true);
