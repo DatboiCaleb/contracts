@@ -793,6 +793,56 @@ fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
     );
 }
 
+#[test]
+fn multiple_owners_have_independent_replay_lifecycles_and_receipt_ownership() {
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    let second_owner = Address::generate(&f.env);
+    let shared_intent_id = f.intent.intent_id.clone();
+
+    // Fund second_owner with vault shares from f.owner
+    token::Client::new(&f.env, &f.vault).transfer(&f.owner, &second_owner, &f.intent.shares);
+
+    // Owner 1 executes with shared_intent_id
+    let intent_one = f.intent.clone();
+    authorize(&f, &intent_one);
+    let receipt_one = GuardClient::new(&f.env, &f.guard).execute_exit(&intent_one);
+    assert_eq!(receipt_one.owner, f.owner);
+    assert_eq!(receipt_one.intent_id, shared_intent_id);
+
+    // Owner 1 cannot replay the same intent_id
+    assert_eq!(
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(&intent_one),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            Error::AlreadyExecuted as u32
+        )))
+    );
+
+    // Owner 2 can independently execute with the exact same intent_id
+    let mut intent_two = f.intent.clone();
+    intent_two.owner = second_owner.clone();
+    intent_two.recipient = second_owner.clone();
+    f.env.mock_auths(&[MockAuth {
+        address: &second_owner,
+        invoke: &MockAuthInvoke {
+            contract: &f.guard,
+            fn_name: "execute_exit",
+            args: vec![&f.env, intent_two.clone().into_val(&f.env)],
+            sub_invokes: &[],
+        },
+    }]);
+    let receipt_two = GuardClient::new(&f.env, &f.guard).execute_exit(&intent_two);
+    assert_eq!(receipt_two.owner, second_owner);
+    assert_eq!(receipt_two.intent_id, shared_intent_id);
+
+    // Owner 2 cannot replay either
+    assert_eq!(
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(&intent_two),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            Error::AlreadyExecuted as u32
+        )))
+    );
+}
+
 #[soroban_sdk::contract]
 struct AuthorizationProbe;
 #[soroban_sdk::contractimpl]
