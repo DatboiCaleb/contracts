@@ -118,6 +118,40 @@ def check_coverage(rows, bodies):
             check(succeeds, f"row {row['number']}: {row['test']} has no successful execution")
 
 
+def check_dependency_order(lib, body):
+    """Require the pre- and post-execution dependency checks at their ordered points."""
+    for name in ("pre_execution_dependencies", "post_execution_dependencies"):
+        check(
+            re.search(
+                rf"fn {name}\(env: &Env, p: &RouteProfile\) \{{\s*check_dependencies\(env, p\);\s*\}}",
+                lib,
+            ),
+            f"{name} must call check_dependencies",
+        )
+    pre = [m.start() for m in re.finditer(r"\bpre_execution_dependencies\(", body)]
+    post = [m.start() for m in re.finditer(r"\bpost_execution_dependencies\(", body)]
+    check(len(pre) == 1 and len(post) == 1, "execute_exit must call each dependency check once")
+    require_auth = body.find("intent.owner.require_auth();")
+    marker = body.find("env.storage().temporary().set(&key, &true);")
+    share_transfer = body.find("shares.transfer(&intent.owner, &me, &intent.shares);")
+    settlement_transfer = body.find(
+        "token::Client::new(&env, &p.settlement).transfer(&me, &intent.owner, &received);"
+    )
+    receipt = body.find("let receipt = ExitReceipt")
+    check(
+        -1 not in (require_auth, marker, share_transfer, settlement_transfer, receipt),
+        "execute_exit dependency ordering anchors not found",
+    )
+    check(
+        require_auth < pre[0] < marker < share_transfer,
+        "pre_execution_dependencies must run after auth and before the marker or share transfer",
+    )
+    check(
+        settlement_transfer < post[0] < receipt,
+        "post_execution_dependencies must run after the settlement transfer and before the receipt",
+    )
+
+
 def main():
     lib = LIB.read_text()
     body = execute_body(lib)
@@ -141,11 +175,13 @@ def main():
     diagram = DOC.read_text().split("```mermaid", 1)[1].split("```", 1)[0]
     for name in set(row["error"] for row in rows):
         check(name in diagram, f"diagram does not mention {name}")
+    check_dependency_order(lib, body)
     check_coverage(rows, test_bodies(TESTS.read_text()))
     uncovered = sum(1 for row in rows if row["coverage"] == "no dedicated host test")
     print(
         f"PASS: {len(rows)} gates match execute_exit order, {len(set(row['error'] for row in rows))} errors exist, "
-        f"{len(rows) - uncovered} gates name a test that asserts what the table claims, {uncovered} declared uncovered"
+        f"{len(rows) - uncovered} gates name a test that asserts what the table claims, {uncovered} declared uncovered, "
+        "pre- and post-execution dependency checks are ordered"
     )
 
 

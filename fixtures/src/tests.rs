@@ -354,6 +354,22 @@ fn authorize(f: &Fixture, i: &ExitIntent) {
         },
     }]);
 }
+fn assert_pre_execution_dependency_rejected(f: &Fixture, i: &ExitIntent, case: &str) {
+    authorize(f, i);
+    let before = f.env.to_snapshot();
+    assert_eq!(
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(i),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            Error::DependencyChanged as u32
+        ))),
+        "pre-execution dependency check: {case}",
+    );
+    assert_ledger_restored!(
+        before,
+        f.env.to_snapshot(),
+        "pre-execution dependency check: {case}"
+    );
+}
 #[test]
 fn composed_real_wasm_preserves_balances_and_authorization() {
     for case in [
@@ -642,25 +658,13 @@ fn second_swap_failure_restores_full_state_and_donations_cannot_fund_minimum() {
     );
 }
 #[test]
-fn runtime_code_pin_change_rejects_before_spending() {
+fn pre_execution_code_pin_change_rejects_before_spending() {
     let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let hash = f.env.deployer().upload_contract_wasm(router::WASM);
     f.env.as_contract(&f.vault, || {
         f.env.deployer().update_current_contract_wasm(hash)
     });
-    authorize(&f, &f.intent);
-    let before = f.env.to_snapshot();
-    assert_eq!(
-        GuardClient::new(&f.env, &f.guard).try_execute_exit(&f.intent),
-        Err(Ok(soroban_sdk::Error::from_contract_error(
-            Error::DependencyChanged as u32
-        )))
-    );
-    assert_ledger_restored!(
-        before,
-        f.env.to_snapshot(),
-        "runtime_code_pin_change_rejects_before_spending"
-    );
+    assert_pre_execution_dependency_rejected(&f, &f.intent, "vault code pin");
 }
 /// Metadata that says which generator, toolchain and scope produced a host observation.
 fn provenance(env: &Env, route_assets: u32) -> std::string::String {
@@ -938,7 +942,7 @@ enum RouterFixtureKey {
 }
 
 #[test]
-fn vault_configuration_mutations_reject_before_spending_and_preserve_all_state() {
+fn pre_execution_vault_configuration_mutations_reject_before_spending() {
     for case in 0..6 {
         let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
         let mut assets = vault::Client::new(&f.env, &f.vault).get_assets();
@@ -989,21 +993,16 @@ fn vault_configuration_mutations_reject_before_spending_and_preserve_all_state()
                     .set(&VaultFixtureKey::AssetStrategySet(1), &first);
             }
         });
-        authorize(&f, &f.intent);
-        let before = f.env.to_snapshot();
-        assert_eq!(
-            GuardClient::new(&f.env, &f.guard).try_execute_exit(&f.intent),
-            Err(Ok(soroban_sdk::Error::from_contract_error(
-                Error::DependencyChanged as u32
-            ))),
-            "configuration case {case}",
+        assert_pre_execution_dependency_rejected(
+            &f,
+            &f.intent,
+            &std::format!("vault configuration case {case}"),
         );
-        assert_ledger_restored!(before, f.env.to_snapshot(), "configuration case {case}");
     }
 }
 
 #[test]
-fn router_factory_and_each_executable_pin_change_rejects_before_spending() {
+fn pre_execution_router_factory_and_pin_changes_reject_before_spending() {
     for case in 0..5 {
         let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
         if case == 0 {
@@ -1033,16 +1032,11 @@ fn router_factory_and_each_executable_pin_change_rejects_before_spending() {
                 f.env.deployer().update_current_contract_wasm(replacement)
             });
         }
-        authorize(&f, &f.intent);
-        let before = f.env.to_snapshot();
-        assert_eq!(
-            GuardClient::new(&f.env, &f.guard).try_execute_exit(&f.intent),
-            Err(Ok(soroban_sdk::Error::from_contract_error(
-                Error::DependencyChanged as u32
-            ))),
-            "dependency case {case}",
+        assert_pre_execution_dependency_rejected(
+            &f,
+            &f.intent,
+            &std::format!("router, factory or executable pin case {case}"),
         );
-        assert_ledger_restored!(before, f.env.to_snapshot(), "dependency case {case}");
     }
 }
 
