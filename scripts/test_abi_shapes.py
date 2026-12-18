@@ -82,6 +82,16 @@ class VectorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             abi.check_vectors(types, {k: v for k, v in self.vectors.items() if k != "profile_xdr_hex"})
 
+    def test_direct_settlement_transport_matches_compiled_profile(self):
+        abi.check_direct_settlement_vector(abi.parse_types(GUARD))
+
+    def test_direct_settlement_rejects_non_null_transport_pair(self):
+        path = ROOT / "evidence/direct-settlement-profile.json"
+        vector = json.loads(path.read_text())
+        vector["sdk_transport"]["assets"][0]["pair"] = {}
+        with self.assertRaises(ValueError):
+            abi.check_direct_settlement_vector(abi.parse_types(GUARD), vector)
+
 
 if __name__ == "__main__":
     unittest.main()
