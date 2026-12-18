@@ -275,6 +275,60 @@ fn fixture_state(f: &Fixture, destination: &Address, guard: &Address) -> Migrati
     }
 }
 
+#[test]
+fn donated_destination_shares_stay_at_guard_when_migration_mints_to_owner() {
+    let (f, destination, guard, draft) = setup(true);
+    let e = &f.env;
+    let destination_token = token::Client::new(e, &destination);
+    let owner_shares_before_donation = destination_token.balance(&f.owner);
+    let guard_shares_before_donation = destination_token.balance(&guard);
+    let donation = 12_345;
+
+    destination_token
+        .mock_auths(&[MockAuth {
+            address: &f.owner,
+            invoke: &MockAuthInvoke {
+                contract: &destination,
+                fn_name: "transfer",
+                args: (f.owner.clone(), guard.clone(), donation).into_val(e),
+                sub_invokes: &[],
+            },
+        }])
+        .transfer(&f.owner, &guard, &donation);
+
+    let baseline = fixture_state(&f, &destination, &guard);
+    assert_eq!(
+        destination_token.balance(&f.owner),
+        owner_shares_before_donation - donation
+    );
+    assert_eq!(
+        destination_token.balance(&guard),
+        guard_shares_before_donation + donation
+    );
+
+    auth(&f, &guard, &draft);
+    let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+    let committed = fixture_state(&f, &destination, &guard);
+
+    assert_eq!(receipt.destination, destination);
+    assert_eq!(receipt.owner, f.owner);
+    assert_eq!(receipt.shares_spent, draft.exit.shares);
+    assert!(receipt.destination_shares > 0);
+    assert_eq!(
+        committed.source_shares,
+        baseline.source_shares - receipt.shares_spent
+    );
+    assert_eq!(
+        committed.destination_shares,
+        baseline.destination_shares + receipt.destination_shares
+    );
+    assert_eq!(
+        destination_token.balance(&guard),
+        guard_shares_before_donation + donation
+    );
+    assert_eq!(committed.guard_assets, baseline.guard_assets);
+}
+
 fn intent_reserved(f: &Fixture, guard: &Address, draft: &MigrationIntent) -> bool {
     f.env.as_contract(guard, || {
         f.env
