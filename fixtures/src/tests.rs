@@ -840,6 +840,88 @@ fn sequential_partial_exits_with_fresh_intent_ids_update_remaining_shares() {
     );
 }
 
+/// Worked example for docs/ARCHITECTURE.md "Signed deadlines". The fixture
+/// starts at ledger 100 and time 1000 and signs `valid_before_ledger = 124`
+/// and `valid_before_time = 1_120`. Each axis is moved on its own while the
+/// other stays well inside its window, so every case shows which single bound
+/// decided it.
+#[test]
+fn signed_deadlines_final_valid_and_first_excluded_boundary_per_axis() {
+    #[derive(Clone, Copy)]
+    enum Axis {
+        Ledger,
+        Time,
+    }
+    for axis in [Axis::Ledger, Axis::Time] {
+        for excluded in [false, true] {
+            let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+            let i = f.intent.clone();
+            std::assert_eq!((i.valid_before_ledger, i.valid_before_time), (124, 1_120));
+            let step: u32 = if excluded { 0 } else { 1 };
+            f.env.ledger().with_mut(|l| match axis {
+                Axis::Ledger => l.sequence_number = i.valid_before_ledger - step,
+                Axis::Time => l.timestamp = i.valid_before_time - u64::from(step),
+            });
+            let (ledger, time) = (f.env.ledger().sequence(), f.env.ledger().timestamp());
+            match axis {
+                // Only the moved axis is at its bound; the other is untouched.
+                Axis::Ledger => std::assert_eq!((ledger, time), (124 - step, 1_000)),
+                Axis::Time => std::assert_eq!((ledger, time), (100, 1_120 - u64::from(step))),
+            }
+            authorize(&f, &i);
+            let marker = Key::Used(f.owner.clone(), i.intent_id.clone());
+            let shares_before = token::Client::new(&f.env, &f.vault).balance(&f.owner);
+            if excluded {
+                // First excluded value: the deadline gate (row 5) rejects before
+                // the marker write, so nothing in contract state changes.
+                let before = f.env.to_snapshot();
+                assert_eq!(
+                    GuardClient::new(&f.env, &f.guard).try_execute_exit(&i),
+                    Err(Ok(soroban_sdk::Error::from_contract_error(
+                        Error::Expired as u32
+                    )))
+                );
+                assert_ledger_restored!(
+                    before,
+                    f.env.to_snapshot(),
+                    "first excluded {} boundary",
+                    match axis {
+                        Axis::Ledger => "ledger",
+                        Axis::Time => "time",
+                    }
+                );
+                assert!(!f
+                    .env
+                    .as_contract(&f.guard, || f.env.storage().temporary().has(&marker)));
+                assert_eq!(
+                    token::Client::new(&f.env, &f.vault).balance(&f.owner),
+                    shares_before
+                );
+            } else {
+                // Final valid value: the exit commits and the receipt records the
+                // exact ledger and time it executed at.
+                let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&i);
+                assert_eq!((receipt.ledger, receipt.timestamp), (ledger, time));
+                assert_eq!(
+                    token::Client::new(&f.env, &f.vault).balance(&f.owner),
+                    shares_before - i.shares
+                );
+                // The marker stays live through the first excluded ledger, so a
+                // replay is refused as AlreadyExecuted while the intent is valid
+                // and as Expired afterwards. `extend_ttl` only ever extends, so
+                // the host's minimum temporary TTL can leave it longer than this.
+                let ttl = f
+                    .env
+                    .as_contract(&f.guard, || f.env.storage().temporary().get_ttl(&marker));
+                assert!(
+                    ttl >= i.valid_before_ledger - ledger + 1,
+                    "marker TTL {ttl} at ledger {ledger}"
+                );
+            }
+        }
+    }
+}
+
 #[soroban_sdk::contract]
 struct AuthorizationProbe;
 #[soroban_sdk::contractimpl]
