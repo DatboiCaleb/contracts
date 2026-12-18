@@ -1,6 +1,6 @@
 use super::*;
 use mierkhat_migration::{MigrationClient, MigrationIntent, MigrationProfile};
-use soroban_sdk::testutils::{storage::Temporary, Events};
+use soroban_sdk::testutils::Events;
 use soroban_sdk::{vec, Symbol, TryFromVal, Val};
 const MIGRATION: &[u8] =
     include_bytes!("../../../target/wasm32v1-none/release/mierkhat_migration.wasm");
@@ -12,7 +12,11 @@ fn setup_with_destination_reserve(
     multi_destination: bool,
     destination_reserve: i128,
 ) -> (Fixture, Address, Address, MigrationIntent) {
-    let f = fixture(false, multi_destination);
+    let f = fixture(if multi_destination {
+        FixtureCase::TwoAssetsWithSeparateSettlement
+    } else {
+        FixtureCase::OneAssetWithSeparateSettlement
+    });
     let e = &f.env;
     e.mock_all_auths();
     let admin = Address::generate(e);
@@ -238,18 +242,11 @@ struct MigrationFixtureState {
 }
 
 fn tracked_tokens(f: &Fixture, destination: &Address) -> std::vec::Vec<Address> {
-    let mut candidates = std::vec![
-        f.vault.clone(),
-        destination.clone(),
-        f.settlement.clone(),
-    ];
+    let mut candidates = std::vec![f.vault.clone(), destination.clone(), f.settlement.clone(),];
     for asset in f.assets.iter() {
         candidates.push(asset);
     }
-    for set in vault::Client::new(&f.env, destination)
-        .get_assets()
-        .iter()
-    {
+    for set in vault::Client::new(&f.env, destination).get_assets().iter() {
         candidates.push(set.address);
     }
     let mut tokens = std::vec::Vec::new();
@@ -261,11 +258,7 @@ fn tracked_tokens(f: &Fixture, destination: &Address) -> std::vec::Vec<Address> 
     tokens
 }
 
-fn fixture_state(
-    f: &Fixture,
-    destination: &Address,
-    guard: &Address,
-) -> MigrationFixtureState {
+fn fixture_state(f: &Fixture, destination: &Address, guard: &Address) -> MigrationFixtureState {
     let e = &f.env;
     let tokens = tracked_tokens(f, destination);
     MigrationFixtureState {
@@ -284,25 +277,36 @@ fn fixture_state(
 
 fn intent_reserved(f: &Fixture, guard: &Address, draft: &MigrationIntent) -> bool {
     f.env.as_contract(guard, || {
-        f.env.storage().temporary().has(&mierkhat_migration::Key::Used(
-            draft.exit.owner.clone(),
-            draft.exit.intent_id.clone(),
-        ))
+        f.env
+            .storage()
+            .temporary()
+            .has(&mierkhat_migration::Key::Used(
+                draft.exit.owner.clone(),
+                draft.exit.intent_id.clone(),
+            ))
     })
 }
 
 fn migration_event_count(f: &Fixture, guard: &Address) -> usize {
-    let topic = Symbol::new(&f.env, "migrate_v1");
+    let guard_address: soroban_sdk::xdr::ScAddress = guard.into();
+    let guard_id = match guard_address {
+        soroban_sdk::xdr::ScAddress::Contract(id) => id,
+        _ => panic!("guard is a contract address"),
+    };
     f.env
-        .events()
-        .all()
+        .to_snapshot()
+        .events
+        .0
         .iter()
-        .filter(|(contract, topics, _)| {
-            contract == guard
-                && topics
-                    .get(0)
-                    .and_then(|value| Symbol::try_from_val(&f.env, &value).ok())
-                    == Some(topic.clone())
+        .filter(|snapshot| !snapshot.failed_call)
+        .filter(|snapshot| snapshot.event.contract_id == Some(guard_id.clone()))
+        .filter(|snapshot| {
+            let soroban_sdk::xdr::ContractEventBody::V0(body) = &snapshot.event.body;
+            matches!(
+                body.topics.first(),
+                Some(soroban_sdk::xdr::ScVal::Symbol(topic))
+                    if topic.0.as_slice() == b"migrate_v1"
+            )
         })
         .count()
 }
@@ -332,6 +336,7 @@ fn failed_migration_leaves_original_intent_balances_and_receipt_unconsumed() {
     // The original intent is untouched and still executable on this fixture.
     auth(&f, &guard, &original);
     let receipt = MigrationClient::new(&f.env, &guard).execute_migration(&original);
+    let events_after_success = migration_event_count(&f, &guard);
     let committed_state = fixture_state(&f, &destination, &guard);
     assert_eq!(receipt.intent_id, original.exit.intent_id);
     assert_eq!(receipt.shares_spent, original.exit.shares);
@@ -345,7 +350,7 @@ fn failed_migration_leaves_original_intent_balances_and_receipt_unconsumed() {
     );
     assert_eq!(committed_state.guard_assets, baseline.guard_assets);
     assert!(intent_reserved(&f, &guard, &original));
-    assert_eq!(events_before + 1, migration_event_count(&f, &guard));
+    assert_eq!(events_before + 1, events_after_success);
 }
 
 #[test]
@@ -789,7 +794,21 @@ fn host_two_fresh_partial_migration_resource_benchmark() {
         assert_eq!(receipt.swapped_out.len(), intent.exit.min_swap.len());
         assert_eq!(receipt.converted.len(), intent.convert_inputs.len());
         assert_eq!(receipt.deposited.len(), deposit_assets.len() as u32);
-        assert_eq!(receipt.refund_assets.len(), tracked.len() as u32);
+        let mut expected_refund_assets = std::vec![f.settlement.clone()];
+        for asset in f.assets.iter() {
+            if !expected_refund_assets.contains(&asset) {
+                expected_refund_assets.push(asset);
+            }
+        }
+        for asset in deposit_assets.iter() {
+            if !expected_refund_assets.contains(asset) {
+                expected_refund_assets.push(asset.clone());
+            }
+        }
+        assert_eq!(
+            receipt.refund_assets.len(),
+            expected_refund_assets.len() as u32
+        );
 
         let after_move = fixture_state(&f, &destination, &guard);
         assert_eq!(
@@ -801,11 +820,18 @@ fn host_two_fresh_partial_migration_resource_benchmark() {
             before_move.destination_shares + receipt.destination_shares
         );
         assert_eq!(after_move.guard_assets, before_move.guard_assets);
-        for (i, asset) in tracked.iter().enumerate() {
-            let index = receipt.refund_assets.first_index_of(asset).unwrap();
-            let refund = receipt.refunds.get(index).unwrap();
+        for (i, asset) in receipt.refund_assets.iter().enumerate() {
+            let tracked_index = tracked.iter().position(|token| *token == asset).unwrap();
+            let refund = receipt.refunds.get(i as u32).unwrap();
             assert!(refund >= 0);
-            assert_eq!(after_move.owner_assets[i], before_move.owner_assets[i] + refund);
+            assert_eq!(
+                after_move.owner_assets[tracked_index],
+                before_move.owner_assets[tracked_index] + refund
+            );
+            assert_eq!(
+                after_move.guard_assets[tracked_index],
+                before_move.guard_assets[tracked_index]
+            );
         }
         for (i, asset) in deposit_assets.iter().enumerate() {
             let deposited = receipt.deposited.get(i as u32).unwrap();
@@ -933,6 +959,196 @@ fn second_destination_asset_limits_deposit_and_refunds_the_rest() {
     );
 }
 
+#[test]
+fn partial_migration_reports_only_newly_minted_destination_shares() {
+    let (f, destination, guard, mut draft) = setup(true);
+    let e = &f.env;
+    let profile = MigrationClient::new(e, &guard).profile();
+    let deposit_assets: std::vec::Vec<Address> = profile
+        .destination_assets
+        .iter()
+        .map(|route| route.asset)
+        .collect();
+    assert_eq!(deposit_assets.len(), 2);
+
+    // Give the owner a large pre-existing destination share position before the migration.
+    let extra_deposit: i128 = 500_000_000_000;
+    let amounts = vec![e, extra_deposit, extra_deposit];
+    e.mock_all_auths();
+    vault::Client::new(e, &destination).deposit(&amounts, &amounts, &f.owner, &false);
+    e.mock_auths(&[]);
+    let existing_destination_shares = token::Client::new(e, &destination).balance(&f.owner);
+    assert!(existing_destination_shares > extra_deposit);
+
+    let tracked = tracked_tokens(&f, &destination);
+    let baseline = fixture_state(&f, &destination, &guard);
+    assert_eq!(baseline.destination_shares, existing_destination_shares);
+    assert!(baseline.source_shares > draft.exit.shares);
+    let destination_assets_before: std::vec::Vec<i128> = deposit_assets
+        .iter()
+        .map(|asset| token::Client::new(e, asset).balance(&destination))
+        .collect();
+    draft.exit.intent_id = BytesN::from_array(e, &[0x54; 32]);
+    auth(&f, &guard, &draft);
+
+    let receipt = MigrationClient::new(e, &guard).execute_migration(&draft);
+    assert_eq!(migration_event_count(&f, &guard), 1);
+    let committed = fixture_state(&f, &destination, &guard);
+
+    // The receipt records only the newly minted delta, not the existing destination position.
+    assert!(receipt.destination_shares > 0);
+    assert!(receipt.destination_shares < existing_destination_shares);
+    assert_eq!(
+        committed.destination_shares,
+        existing_destination_shares + receipt.destination_shares
+    );
+    assert_eq!(
+        committed.destination_shares - existing_destination_shares,
+        receipt.destination_shares
+    );
+    assert_eq!(receipt.shares_spent, draft.exit.shares);
+    assert_eq!(
+        committed.source_shares,
+        baseline.source_shares - draft.exit.shares
+    );
+    assert_eq!(committed.guard_assets, baseline.guard_assets);
+    for (i, asset) in receipt.refund_assets.iter().enumerate() {
+        let tracked_index = tracked.iter().position(|token| *token == asset).unwrap();
+        let refund = receipt.refunds.get(i as u32).unwrap();
+        assert!(refund >= 0);
+        assert_eq!(
+            committed.owner_assets[tracked_index],
+            baseline.owner_assets[tracked_index] + refund
+        );
+        assert_eq!(
+            committed.guard_assets[tracked_index],
+            baseline.guard_assets[tracked_index]
+        );
+    }
+    for (i, asset) in deposit_assets.iter().enumerate() {
+        let deposited = receipt.deposited.get(i as u32).unwrap();
+        assert_eq!(
+            token::Client::new(e, asset).balance(&destination),
+            destination_assets_before[i] + deposited
+        );
+    }
+
+    // Keep rejected-move rollback evidence separate from the committed receipt and balances.
+    let mut rejected = draft.clone();
+    rejected.exit.intent_id = BytesN::from_array(e, &[0x55; 32]);
+    // Existing destination shares do not satisfy a minimum for newly minted shares.
+    rejected.min_destination_shares = existing_destination_shares + 1;
+    auth(&f, &guard, &rejected);
+    let before_rejection = fixture_state(&f, &destination, &guard);
+    let ledger_before_rejection = e.to_snapshot().ledger;
+    assert_eq!(before_rejection, committed);
+    assert_eq!(
+        MigrationClient::new(e, &guard).try_execute_migration(&rejected),
+        Err(Ok(soroban_sdk::Error::from_contract_error(1012)))
+    );
+    assert_eq!(migration_event_count(&f, &guard), 0);
+    assert_eq!(fixture_state(&f, &destination, &guard), committed);
+    assert_eq!(e.to_snapshot().ledger, ledger_before_rejection);
+    assert!(!intent_reserved(&f, &guard, &rejected));
+}
+
+#[test]
+fn fresh_intent_after_idle_ledgers_executes_within_new_bounds() {
+    let (f, destination, guard, original) = setup(true);
+    let e = &f.env;
+    let profile_before = MigrationClient::new(e, &guard).profile();
+    let profile_hash_before = MigrationClient::new(e, &guard).profile_hash();
+
+    // Advance the controlled host well past the old 64-ledger/300-second deadline window.
+    e.ledger().with_mut(|ledger| {
+        ledger.sequence_number = ledger.sequence_number.checked_add(1_000).unwrap();
+        ledger.timestamp = ledger.timestamp.checked_add(5_000).unwrap();
+    });
+    let now = e.ledger().timestamp();
+    let ledger_now = e.ledger().sequence();
+    assert_eq!(MigrationClient::new(e, &guard).profile(), profile_before);
+    assert_eq!(
+        MigrationClient::new(e, &guard).profile_hash(),
+        profile_hash_before
+    );
+
+    let profile = MigrationClient::new(e, &guard).profile();
+    let deposit_assets: std::vec::Vec<Address> = profile
+        .destination_assets
+        .iter()
+        .map(|route| route.asset)
+        .collect();
+    let tracked = tracked_tokens(&f, &destination);
+    let baseline = fixture_state(&f, &destination, &guard);
+    let destination_assets_before: std::vec::Vec<i128> = deposit_assets
+        .iter()
+        .map(|asset| token::Client::new(e, asset).balance(&destination))
+        .collect();
+
+    let mut fresh = original.clone();
+    fresh.exit.intent_id = BytesN::from_array(e, &[0x63; 32]);
+    fresh.exit.valid_before_time = now + 300;
+    fresh.exit.valid_before_ledger = ledger_now + 64;
+    assert!(now < fresh.exit.valid_before_time);
+    assert!(ledger_now < fresh.exit.valid_before_ledger);
+    auth(&f, &guard, &fresh);
+
+    let receipt = MigrationClient::new(e, &guard).execute_migration(&fresh);
+    assert_eq!(migration_event_count(&f, &guard), 1);
+    let committed = fixture_state(&f, &destination, &guard);
+
+    // The committed receipt and balances are measured separately from the post-idle baseline.
+    assert_eq!(receipt.intent_id, fresh.exit.intent_id);
+    assert_eq!(receipt.timestamp, now);
+    assert_eq!(receipt.ledger, ledger_now);
+    assert!(receipt.timestamp < fresh.exit.valid_before_time);
+    assert!(receipt.ledger < fresh.exit.valid_before_ledger);
+    assert_eq!(receipt.shares_spent, fresh.exit.shares);
+    assert!(receipt.destination_shares > 0);
+    assert_eq!(
+        committed.source_shares,
+        baseline.source_shares - fresh.exit.shares
+    );
+    assert_eq!(
+        committed.destination_shares,
+        baseline.destination_shares + receipt.destination_shares
+    );
+    assert_eq!(committed.guard_assets, baseline.guard_assets);
+    for (i, asset) in receipt.refund_assets.iter().enumerate() {
+        let tracked_index = tracked.iter().position(|token| *token == asset).unwrap();
+        let refund = receipt.refunds.get(i as u32).unwrap();
+        assert!(refund >= 0);
+        assert_eq!(
+            committed.owner_assets[tracked_index],
+            baseline.owner_assets[tracked_index] + refund
+        );
+        assert_eq!(
+            committed.guard_assets[tracked_index],
+            baseline.guard_assets[tracked_index]
+        );
+    }
+    for (i, asset) in deposit_assets.iter().enumerate() {
+        let deposited = receipt.deposited.get(i as u32).unwrap();
+        assert_eq!(
+            token::Client::new(e, asset).balance(&destination),
+            destination_assets_before[i] + deposited
+        );
+    }
+
+    // Keep failure and rollback evidence for the old expired intent separate from the committed move.
+    auth(&f, &guard, &original);
+    let before_rejection = fixture_state(&f, &destination, &guard);
+    let ledger_before_rejection = e.to_snapshot().ledger;
+    assert_eq!(before_rejection, committed);
+    assert_eq!(
+        MigrationClient::new(e, &guard).try_execute_migration(&original),
+        Err(Ok(soroban_sdk::Error::from_contract_error(1003)))
+    );
+    assert_eq!(migration_event_count(&f, &guard), 0);
+    assert_eq!(fixture_state(&f, &destination, &guard), committed);
+    assert_eq!(e.to_snapshot().ledger, ledger_before_rejection);
+    assert!(!intent_reserved(&f, &guard, &original));
+}
 
 #[test]
 fn successful_migration_emits_one_guard_event_with_the_committed_receipt() {
