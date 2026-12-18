@@ -28,6 +28,9 @@ enum FixtureCase {
     TwoAssetsWithSeparateSettlement,
     TwoAssetsWithSettlementUnderlying,
     OneAssetWithSeparateSettlement,
+    // Same two assets, unequal deposits, signed in creation order or reversed.
+    TwoAssetsUnequalInCreationOrder,
+    TwoAssetsUnequalInReverseOrder,
 }
 
 // Rollback assertions compare a whole ledger snapshot. A bare
@@ -173,10 +176,14 @@ fn pin(env: &Env, address: &Address, wasm: &[u8]) -> CodePin {
     }
 }
 fn fixture(case: FixtureCase) -> Fixture {
-    let (settlement_underlying, one_asset) = match case {
-        FixtureCase::TwoAssetsWithSeparateSettlement => (false, false),
-        FixtureCase::TwoAssetsWithSettlementUnderlying => (true, false),
-        FixtureCase::OneAssetWithSeparateSettlement => (false, true),
+    // `unequal`: None keeps equal deposits; Some(reversed) deposits 1:3 and
+    // signs the assets in creation order, or reversed when true.
+    let (settlement_underlying, one_asset, unequal) = match case {
+        FixtureCase::TwoAssetsWithSeparateSettlement => (false, false, None),
+        FixtureCase::TwoAssetsWithSettlementUnderlying => (true, false, None),
+        FixtureCase::OneAssetWithSeparateSettlement => (false, true, None),
+        FixtureCase::TwoAssetsUnequalInCreationOrder => (false, false, Some(false)),
+        FixtureCase::TwoAssetsUnequalInReverseOrder => (false, false, Some(true)),
     };
     let env = Env::new_with_config(soroban_sdk::testutils::EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -210,6 +217,8 @@ fn fixture(case: FixtureCase) -> Fixture {
     r.initialize(&factory_address);
     let assets = if one_asset {
         vec![&env, a.clone()]
+    } else if unequal == Some(true) {
+        vec![&env, b.clone(), a.clone()]
     } else {
         vec![&env, a.clone(), b.clone()]
     };
@@ -289,6 +298,17 @@ fn fixture(case: FixtureCase) -> Fixture {
     let v = vault::Client::new(&env, &vault_address);
     let amounts = if one_asset {
         vec![&env, 10_000_000_000i128]
+    } else if unequal.is_some() {
+        // Indexed by the signed order: `a` always gets 10, `b` always 30.
+        let mut amounts = Vec::new(&env);
+        for asset in assets.iter() {
+            amounts.push_back(if asset == a {
+                10_000_000_000i128
+            } else {
+                30_000_000_000i128
+            });
+        }
+        amounts
     } else {
         vec![&env, 10_000_000_000i128, 10_000_000_000i128]
     };
@@ -420,6 +440,117 @@ fn composed_real_wasm_preserves_balances_and_authorization() {
             assert!(f.env.storage().temporary().get_ttl(&key) >= 25);
         });
     }
+}
+
+/// Executes `i` and checks every receipt index against balances measured
+/// outside the guard: the vault's reserve of `profile.assets[n]` and the
+/// reserves of that route's own pinned pair.
+fn exit_matching_measured_deltas(f: &Fixture, i: &ExitIntent) -> mierkhat_guard::ExitReceipt {
+    let settlement = token::Client::new(&f.env, &f.settlement);
+    let mut before = std::vec::Vec::new();
+    for r in f.profile.assets.iter() {
+        let asset = token::Client::new(&f.env, &r.asset);
+        let pair = r.pair.get(0).unwrap().address;
+        before.push((
+            asset.balance(&f.vault),
+            asset.balance(&pair),
+            settlement.balance(&pair),
+        ));
+    }
+    authorize(f, i);
+    let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(i);
+    for (n, r) in f.profile.assets.iter().enumerate() {
+        let asset = token::Client::new(&f.env, &r.asset);
+        let pair = r.pair.get(0).unwrap().address;
+        let withdrawn = receipt.withdrawn.get(n as u32).unwrap();
+        let swapped = receipt.swapped_out.get(n as u32).unwrap();
+        assert_eq!(
+            before[n].0 - asset.balance(&f.vault),
+            withdrawn,
+            "vault reserve of asset {n}"
+        );
+        assert_eq!(
+            asset.balance(&pair) - before[n].1,
+            withdrawn,
+            "pair input of asset {n}"
+        );
+        assert_eq!(
+            before[n].2 - settlement.balance(&pair),
+            swapped,
+            "pair output of asset {n}"
+        );
+    }
+    receipt
+}
+
+/// Issue #38. The same two assets, deposited 1:3 so that every index swap is
+/// visible, are signed in creation order by one profile and reversed by
+/// another. Each profile has its own vault and guard, validated by its own
+/// constructor. Receipt vectors and signed per-asset minimums must follow that
+/// profile's `assets` order; one of the two orders disagrees with address
+/// order, so neither can be following address order.
+///
+/// Host check only: it runs the locally built guard against the pinned
+/// upstream WASM. The deployed testnet guard in `evidence/testnet-fixture.json`
+/// was observed with a single profile and asset order, so this is not evidence
+/// about that executable.
+#[test]
+fn receipt_and_bound_vectors_follow_each_signed_profile_order() {
+    let mut address_ordered = std::vec::Vec::new();
+    for case in [
+        FixtureCase::TwoAssetsUnequalInCreationOrder,
+        FixtureCase::TwoAssetsUnequalInReverseOrder,
+    ] {
+        // Learn this profile's amounts with the fixture's loose bounds.
+        let probe = fixture(case);
+        let learned = exit_matching_measured_deltas(&probe, &probe.intent);
+        // Plain integers: host vectors cannot cross into the second fixture's Env.
+        let w = [0, 1].map(|n| learned.withdrawn.get(n).unwrap());
+        let s = [0, 1].map(|n| learned.swapped_out.get(n).unwrap());
+        let reversed = matches!(case, FixtureCase::TwoAssetsUnequalInReverseOrder);
+        // `a` (deposited 10) is index 0 in creation order and index 1 reversed.
+        let (small, large) = if reversed { (1, 0) } else { (0, 1) };
+        assert!(w[large] > w[small]);
+        assert!(s[large] > s[small]);
+
+        let f = fixture(case);
+        let vault_assets = vault::Client::new(&f.env, &f.vault).get_assets();
+        for (n, r) in f.profile.assets.iter().enumerate() {
+            assert!(r.asset == f.assets.get(n as u32).unwrap());
+            assert!(vault_assets.get(n as u32).unwrap().address == r.asset);
+        }
+        address_ordered.push(f.assets.get(0).unwrap() < f.assets.get(1).unwrap());
+        let own = |v: [i128; 2]| vec![&f.env, v[0], v[1]];
+        let swap = |v: [i128; 2]| vec![&f.env, v[1], v[0]];
+
+        // Tight minimums indexed in the other order reject without state change.
+        for (field, wrong) in [("min_withdraw", true), ("min_swap", false)] {
+            let mut i = f.intent.clone();
+            if wrong {
+                i.min_withdraw = swap(w);
+            } else {
+                i.min_swap = swap(s);
+            }
+            authorize(&f, &i);
+            let before = f.env.to_snapshot();
+            assert!(GuardClient::new(&f.env, &f.guard)
+                .try_execute_exit(&i)
+                .is_err());
+            assert_ledger_restored!(before, f.env.to_snapshot(), "{field} in the other order");
+        }
+
+        // Exact minimums in this profile's own order commit, and the receipt
+        // reports them at the same indexes.
+        let mut i = f.intent.clone();
+        i.min_withdraw = own(w);
+        i.min_swap = own(s);
+        i.min_receive = s[0] + s[1];
+        let receipt = exit_matching_measured_deltas(&f, &i);
+        assert!(receipt.withdrawn == i.min_withdraw);
+        assert!(receipt.swapped_out == i.min_swap);
+        assert_eq!(receipt.received, i.min_receive);
+    }
+    assert!(address_ordered[0] != address_ordered[1]);
 }
 
 #[test]
@@ -838,6 +969,165 @@ fn sequential_partial_exits_with_fresh_intent_ids_update_remaining_shares() {
         vault_shares.balance(&f.owner),
         initial_shares - first_shares - second_shares
     );
+}
+
+/// Worked example for docs/ARCHITECTURE.md "Signed deadlines". The fixture
+/// starts at ledger 100 and time 1000 and signs `valid_before_ledger = 124`
+/// and `valid_before_time = 1_120`. Each axis is moved on its own while the
+/// other stays well inside its window, so every case shows which single bound
+/// decided it.
+#[test]
+fn signed_deadlines_final_valid_and_first_excluded_boundary_per_axis() {
+    #[derive(Clone, Copy)]
+    enum Axis {
+        Ledger,
+        Time,
+    }
+    for axis in [Axis::Ledger, Axis::Time] {
+        for excluded in [false, true] {
+            let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+            let i = f.intent.clone();
+            std::assert_eq!((i.valid_before_ledger, i.valid_before_time), (124, 1_120));
+            let step: u32 = if excluded { 0 } else { 1 };
+            f.env.ledger().with_mut(|l| match axis {
+                Axis::Ledger => l.sequence_number = i.valid_before_ledger - step,
+                Axis::Time => l.timestamp = i.valid_before_time - u64::from(step),
+            });
+            let (ledger, time) = (f.env.ledger().sequence(), f.env.ledger().timestamp());
+            match axis {
+                // Only the moved axis is at its bound; the other is untouched.
+                Axis::Ledger => std::assert_eq!((ledger, time), (124 - step, 1_000)),
+                Axis::Time => std::assert_eq!((ledger, time), (100, 1_120 - u64::from(step))),
+            }
+            authorize(&f, &i);
+            let marker = Key::Used(f.owner.clone(), i.intent_id.clone());
+            let shares_before = token::Client::new(&f.env, &f.vault).balance(&f.owner);
+            if excluded {
+                // First excluded value: the deadline gate (row 5) rejects before
+                // the marker write, so nothing in contract state changes.
+                let before = f.env.to_snapshot();
+                assert_eq!(
+                    GuardClient::new(&f.env, &f.guard).try_execute_exit(&i),
+                    Err(Ok(soroban_sdk::Error::from_contract_error(
+                        Error::Expired as u32
+                    )))
+                );
+                assert_ledger_restored!(
+                    before,
+                    f.env.to_snapshot(),
+                    "first excluded {} boundary",
+                    match axis {
+                        Axis::Ledger => "ledger",
+                        Axis::Time => "time",
+                    }
+                );
+                assert!(!f
+                    .env
+                    .as_contract(&f.guard, || f.env.storage().temporary().has(&marker)));
+                assert_eq!(
+                    token::Client::new(&f.env, &f.vault).balance(&f.owner),
+                    shares_before
+                );
+            } else {
+                // Final valid value: the exit commits and the receipt records the
+                // exact ledger and time it executed at.
+                let receipt = GuardClient::new(&f.env, &f.guard).execute_exit(&i);
+                assert_eq!((receipt.ledger, receipt.timestamp), (ledger, time));
+                assert_eq!(
+                    token::Client::new(&f.env, &f.vault).balance(&f.owner),
+                    shares_before - i.shares
+                );
+                // The marker stays live through the first excluded ledger, so a
+                // replay is refused as AlreadyExecuted while the intent is valid
+                // and as Expired afterwards. `extend_ttl` only ever extends, so
+                // the host's minimum temporary TTL can leave it longer than this.
+                let ttl = f
+                    .env
+                    .as_contract(&f.guard, || f.env.storage().temporary().get_ttl(&marker));
+                assert!(
+                    ttl >= i.valid_before_ledger - ledger + 1,
+                    "marker TTL {ttl} at ledger {ledger}"
+                );
+            }
+        }
+    }
+}
+
+/// Issue #25. Two independent intents, each signed with exactly one stale
+/// deadline, submitted at the fixture's current ledger and time. Both stop at
+/// the deadline gate before the replay marker or any transfer, so the full
+/// ledger snapshot and every tracked balance are unchanged.
+///
+/// Host coverage only: the compiled guard and upstream WASM in a controlled
+/// Soroban host, not a newly observed testnet result.
+#[test]
+fn exit_rejects_before_value_moves_when_only_one_deadline_is_stale() {
+    const CURRENT_LEDGER: u32 = 100;
+    const CURRENT_TIME: u64 = 1_000;
+    const LIVE_LEDGER_BOUND: u32 = 124;
+    const LIVE_TIME_BOUND: u64 = 1_120;
+    struct StaleCase {
+        name: &'static str,
+        valid_before_ledger: u32,
+        valid_before_time: u64,
+    }
+    let cases = [
+        StaleCase {
+            name: "current ledger, expired time",
+            valid_before_ledger: LIVE_LEDGER_BOUND,
+            valid_before_time: CURRENT_TIME,
+        },
+        StaleCase {
+            name: "current time, expired ledger",
+            valid_before_ledger: CURRENT_LEDGER,
+            valid_before_time: LIVE_TIME_BOUND,
+        },
+    ];
+    for case in cases {
+        let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+        std::assert_eq!(
+            (f.env.ledger().sequence(), f.env.ledger().timestamp()),
+            (CURRENT_LEDGER, CURRENT_TIME)
+        );
+        let mut i = f.intent.clone();
+        i.valid_before_ledger = case.valid_before_ledger;
+        i.valid_before_time = case.valid_before_time;
+        authorize(&f, &i);
+
+        let mut tokens = f.assets.clone();
+        tokens.push_back(f.settlement.clone());
+        tokens.push_back(f.vault.clone());
+        let holders = [f.owner.clone(), f.guard.clone(), f.vault.clone()];
+        let balances = || {
+            let mut out = std::vec::Vec::new();
+            for token in tokens.iter() {
+                for holder in holders.iter() {
+                    out.push(token::Client::new(&f.env, &token).balance(holder));
+                }
+            }
+            out
+        };
+        let balances_before = balances();
+        let before = f.env.to_snapshot();
+
+        assert_eq!(
+            GuardClient::new(&f.env, &f.guard).try_execute_exit(&i),
+            Err(Ok(soroban_sdk::Error::from_contract_error(
+                Error::Expired as u32
+            ))),
+            "{}",
+            case.name
+        );
+        assert_ledger_restored!(before, f.env.to_snapshot(), "{}", case.name);
+        assert_eq!(balances(), balances_before, "{}", case.name);
+        let marker = Key::Used(f.owner.clone(), i.intent_id.clone());
+        assert!(
+            !f.env
+                .as_contract(&f.guard, || f.env.storage().temporary().has(&marker)),
+            "{}",
+            case.name
+        );
+    }
 }
 
 #[soroban_sdk::contract]
