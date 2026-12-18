@@ -960,6 +960,104 @@ fn second_destination_asset_limits_deposit_and_refunds_the_rest() {
 }
 
 #[test]
+fn fresh_intent_after_idle_ledgers_executes_within_new_bounds() {
+    let (f, destination, guard, original) = setup(true);
+    let e = &f.env;
+    let profile_before = MigrationClient::new(e, &guard).profile();
+    let profile_hash_before = MigrationClient::new(e, &guard).profile_hash();
+
+    // Advance the controlled host well past the old 64-ledger/300-second deadline window.
+    e.ledger().with_mut(|ledger| {
+        ledger.sequence_number = ledger.sequence_number.checked_add(1_000).unwrap();
+        ledger.timestamp = ledger.timestamp.checked_add(5_000).unwrap();
+    });
+    let now = e.ledger().timestamp();
+    let ledger_now = e.ledger().sequence();
+    assert_eq!(MigrationClient::new(e, &guard).profile(), profile_before);
+    assert_eq!(
+        MigrationClient::new(e, &guard).profile_hash(),
+        profile_hash_before
+    );
+
+    let profile = MigrationClient::new(e, &guard).profile();
+    let deposit_assets: std::vec::Vec<Address> = profile
+        .destination_assets
+        .iter()
+        .map(|route| route.asset)
+        .collect();
+    let tracked = tracked_tokens(&f, &destination);
+    let baseline = fixture_state(&f, &destination, &guard);
+    let destination_assets_before: std::vec::Vec<i128> = deposit_assets
+        .iter()
+        .map(|asset| token::Client::new(e, asset).balance(&destination))
+        .collect();
+
+    let mut fresh = original.clone();
+    fresh.exit.intent_id = BytesN::from_array(e, &[0x63; 32]);
+    fresh.exit.valid_before_time = now + 300;
+    fresh.exit.valid_before_ledger = ledger_now + 64;
+    assert!(now < fresh.exit.valid_before_time);
+    assert!(ledger_now < fresh.exit.valid_before_ledger);
+    auth(&f, &guard, &fresh);
+
+    let receipt = MigrationClient::new(e, &guard).execute_migration(&fresh);
+    assert_eq!(migration_event_count(&f, &guard), 1);
+    let committed = fixture_state(&f, &destination, &guard);
+
+    // The committed receipt and balances are measured separately from the post-idle baseline.
+    assert_eq!(receipt.intent_id, fresh.exit.intent_id);
+    assert_eq!(receipt.timestamp, now);
+    assert_eq!(receipt.ledger, ledger_now);
+    assert!(receipt.timestamp < fresh.exit.valid_before_time);
+    assert!(receipt.ledger < fresh.exit.valid_before_ledger);
+    assert_eq!(receipt.shares_spent, fresh.exit.shares);
+    assert!(receipt.destination_shares > 0);
+    assert_eq!(
+        committed.source_shares,
+        baseline.source_shares - fresh.exit.shares
+    );
+    assert_eq!(
+        committed.destination_shares,
+        baseline.destination_shares + receipt.destination_shares
+    );
+    assert_eq!(committed.guard_assets, baseline.guard_assets);
+    for (i, asset) in receipt.refund_assets.iter().enumerate() {
+        let tracked_index = tracked.iter().position(|token| *token == asset).unwrap();
+        let refund = receipt.refunds.get(i as u32).unwrap();
+        assert!(refund >= 0);
+        assert_eq!(
+            committed.owner_assets[tracked_index],
+            baseline.owner_assets[tracked_index] + refund
+        );
+        assert_eq!(
+            committed.guard_assets[tracked_index],
+            baseline.guard_assets[tracked_index]
+        );
+    }
+    for (i, asset) in deposit_assets.iter().enumerate() {
+        let deposited = receipt.deposited.get(i as u32).unwrap();
+        assert_eq!(
+            token::Client::new(e, asset).balance(&destination),
+            destination_assets_before[i] + deposited
+        );
+    }
+
+    // Keep failure and rollback evidence for the old expired intent separate from the committed move.
+    auth(&f, &guard, &original);
+    let before_rejection = fixture_state(&f, &destination, &guard);
+    let ledger_before_rejection = e.to_snapshot().ledger;
+    assert_eq!(before_rejection, committed);
+    assert_eq!(
+        MigrationClient::new(e, &guard).try_execute_migration(&original),
+        Err(Ok(soroban_sdk::Error::from_contract_error(1003)))
+    );
+    assert_eq!(migration_event_count(&f, &guard), 0);
+    assert_eq!(fixture_state(&f, &destination, &guard), committed);
+    assert_eq!(e.to_snapshot().ledger, ledger_before_rejection);
+    assert!(!intent_reserved(&f, &guard, &original));
+}
+
+#[test]
 fn successful_migration_emits_one_guard_event_with_the_committed_receipt() {
     let (f, destination, guard, draft) = setup(true);
     let e = &f.env;
