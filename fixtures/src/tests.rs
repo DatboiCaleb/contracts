@@ -785,10 +785,66 @@ fn exclusive_deadlines_and_expired_marker_cannot_revive_an_intent() {
     let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
     let mut i = f.intent.clone();
     i.valid_before_time = 1000;
+    // ...
     assert_eq!(
         GuardClient::new(&f.env, &f.guard).try_execute_exit(&i),
         Err(Ok(soroban_sdk::Error::from_contract_error(
             Error::Expired as u32
+        )))
+    );
+}
+
+#[test]
+fn compiled_wasm_returns_expected_guard_error_codes() {
+    // 1. BadSchema (1001)
+    let f = fixture(FixtureCase::TwoAssetsWithSeparateSettlement);
+    let mut bad_schema = f.intent.clone();
+    bad_schema.schema = 99;
+    assert_eq!(
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(&bad_schema),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            Error::BadSchema as u32
+        )))
+    );
+
+    // 2. BadAmount (1005)
+    let mut bad_amount = f.intent.clone();
+    bad_amount.shares = 0;
+    assert_eq!(
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(&bad_amount),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            Error::BadAmount as u32
+        )))
+    );
+
+    // 3. UnsupportedRecipient (1006)
+    let mut bad_recipient = f.intent.clone();
+    bad_recipient.recipient = Address::generate(&f.env);
+    assert_eq!(
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(&bad_recipient),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            Error::UnsupportedRecipient as u32
+        )))
+    );
+
+    // 4. Expired (1003)
+    let mut expired = f.intent.clone();
+    expired.valid_before_time = 1000;
+    assert_eq!(
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(&expired),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            Error::Expired as u32
+        )))
+    );
+
+    // 5. AlreadyExecuted (1008)
+    let replay = f.intent.clone();
+    authorize(&f, &replay);
+    GuardClient::new(&f.env, &f.guard).execute_exit(&replay);
+    assert_eq!(
+        GuardClient::new(&f.env, &f.guard).try_execute_exit(&replay),
+        Err(Ok(soroban_sdk::Error::from_contract_error(
+            Error::AlreadyExecuted as u32
         )))
     );
 }
