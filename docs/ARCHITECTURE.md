@@ -80,9 +80,32 @@ against `guard/src/lib.rs`, `guard/src/types.rs` and `fixtures/src/tests.rs` by
 `python3 -B scripts/check_lifecycle_gates.py`. It fails if a gate is added,
 removed or reordered, if an error name does not exist, if a named test does not
 exist, and if a coverage claim does not match what the test body actually
-asserts. The two dependency re-reads and the owner `require_auth` are part of
-phases 1 and 4; they call into `dependencies`, so they are described in that
-function rather than as separate rows here.
+asserts. The owner `require_auth` and the two dependency checks are part of
+phases 1 and 4; they are described below rather than as separate rows here.
+
+### When dependencies are checked
+
+Both dependency checks call the same `check_dependencies` helper, in a separate
+named function so the ordering is visible at the call sites:
+
+| Point | Call | Runs after | Runs before | Failure |
+| --- | --- | --- | --- | --- |
+| Pre-execution | `pre_execution_dependencies` | owner `require_auth` | replay marker write and share transfer | `DependencyChanged`, `UnsupportedIdentity`, `BadSchema`, `WrongDomain` or `DeadlineTooFar`, with no asset moved |
+| Post-execution | `post_execution_dependencies` | settlement transfer and balance assertions | receipt construction and the `exit_v1` event | same errors, with every earlier ledger change reverted |
+
+The constructor also calls `check_dependencies` once. The helper's internal
+check order and error variants are unchanged. The fixture cases whose names
+start with `pre_execution_` change a pinned dependency before invocation and
+assert `DependencyChanged` with a full ledger rollback. They are Soroban host
+checks, not evidence about the currently deployed executable; the post-execution
+path is ordered in source and checked by `scripts/check_lifecycle_gates.py`.
+
+This refactor only names existing checks. It changes no entry point, type,
+error code, authorized call, amount bound or profile hash, so it does not change
+the ABI and does not require redeployment. Any later contract change must pass
+`scripts/check_abi_shapes.py`, regenerate and compare the public vectors, and
+publish rebuilt artifact digests and client pins as described in
+[OPERATIONS.md](OPERATIONS.md) before redeployment is considered.
 
 ### When a receipt becomes valid
 
