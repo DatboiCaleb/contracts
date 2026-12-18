@@ -1,0 +1,41 @@
+{
+  "kind": "synthetic worked example, not a ledger observation and not signed withdrawal evidence",
+  "units": {
+    "shares_spent": "vault share units (i128)",
+    "received": "settlement asset, smallest indivisible units (i128)",
+    "withdrawn": "underlying asset, smallest indivisible units (i128), indexed by profile asset order",
+    "swapped_out": "settlement asset, smallest indivisible units (i128), indexed by profile asset order; 0 for the settlement asset",
+    "ledger": "ledger sequence (u32)",
+    "timestamp": "ledger timestamp, seconds (u64)",
+    "hashes": "32 bytes (BytesN<32>)"
+  },
+  "tokens": {
+    "A": "underlying asset 0, swapped into the settlement asset (smallest indivisible units)",
+    "S": "settlement asset, also underlying asset 1 (smallest indivisible units)",
+    "VAULT": "vault share units"
+  },
+  "profile": {
+    "assets": ["A", "S"],
+    "settlement": "S"
+  },
+  "asset_indexing": "withdrawn[i], swapped_out[i], min_withdraw[i] and min_swap[i] correspond to profile.assets[i] and the vault asset order",
+  "hashes": ["intent_id", "intent_hash", "profile_hash"],
+  "intent": {
+    "shares": 2000000,
+    "min_withdraw": [1, 1],
+    "min_swap": [900000, 0],
+    "min_receive": 1300000
+  },
+  "receipt": {
+    "intent_id": "0707070707070707070707070707070707070707070707070707070707070707",
+    "intent_hash": "04c8d4c2d89c62afd91569f704c8d4c2d89c62afd91569f704c8d4c2d89c62af",
+    "profile_hash": "685da37bd958dad174d23e37685da37bd958dad174d23e37685da37bd958dad1",
+    "owner": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    "shares_spent": 2000000,
+    "received": 1350000,
+    "withdrawn": [1000000, 400000],
+    "swapped_out": [950000, 0],
+    "ledger": 123456,
+    "timestamp": 1700000000
+  }
+}
